@@ -10,17 +10,17 @@ Interface TUI (Terminal User Interface) construite avec [Bubbletea](https://gith
 │  Monitoring    Réseau     Sécurité    Forensic    Logs      │
 ├─────────────────────────────────────────────────────────────┤
 │                                                             │
-│  CPU  [████████░░░░░░░░░░░░░░░░░░░░] 27.3/100 %           │
-│  RAM  [████████████████░░░░░░░░░░░░] 8.2/16.0 Go           │
-│  Disk [████████░░░░░░░░░░░░░░░░░░░░] 120.5/512.0 Go        │
+│  CPU  [████████░░░░░░░░░░░░░░░░░░░░] 27.3/100 %             │
+│  RAM  [████████████████░░░░░░░░░░░░] 8.2/16.0 Go            │
+│  Disk [████████░░░░░░░░░░░░░░░░░░░░] 120.5/512.0 Go         │
 │                                                             │
-│  PID     NOM                  CPU%     MEM(Mo)             │
-│  1234    firefox              12.4%    412.0               │
-│  5678    code                  8.1%    280.3               │
+│  PID     NOM                  CPU%     MEM(Mo)              │
+│  1234    firefox              12.4%    412.0                │
+│  5678    code                  8.1%    280.3                │
 │  ...                                                        │
 │                                                             │
 ├─────────────────────────────────────────────────────────────┤
-│  BLAST v0.1.0  ⚠ 2 alerte(s)    [Tab] Changer | [q] Quitter│
+│  BLAST v0.1.0  ⚠ 2 alerte(s)    [Tab] Changer |[q] Quitter │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -123,13 +123,12 @@ BlastTui/
 **Objectif :** Voir quel processus parle à qui, sans root
 
 - [x] Parser `/proc/net/tcp` et `/proc/net/tcp6`
-- [x] Mapper inode → PID via `/proc/[pid]/fd` (buildInodePIDMap)
-- [x] Résolution DNS inverse (net.LookupAddr)
+- [x] Mapper inode → PID via `/proc/[pid]/fd` (`buildInodePIDMap` + `extractInode`)
+- [x] Résolution DNS inverse (`net.LookupAddr`)
 - [x] Panneau réseau TUI avec rafraîchissement automatique
-- [ ] Compléter `extractInode()` (stub actuel, corrélation PID↔socket incomplète)
-- [ ] Cache DNS avec TTL configurable
-- [ ] Filtre texte libre dans le panneau réseau
-- [ ] Alertes si processus système (ex: `systemd`) ouvre connexion externe
+- [x] Cache DNS avec TTL (5 minutes, `sync.RWMutex` thread-safe)
+- [x] Filtre texte libre dans le panneau réseau (`/` pour filtrer, `Esc` pour annuler)
+- [x] Corrélation réseau + règles YAML (détection comportements suspects via `ScanConnections`)
 
 **Compétences Go acquises :** parsing de fichiers, maps, net.Lookup
 
@@ -144,8 +143,9 @@ BlastTui/
 - [x] Scan stub comportemental (détection scripts .sh exécutables)
 - [ ] Installer `libyara-dev` et décommenter `go-yara` dans `go.mod`
 - [ ] Intégrer `go-yara` dans `internal/security` (scan réel)
-- [ ] Moteur de règles YAML : parser les conditions et les évaluer
-- [ ] Corrélation réseau + process (ex: bash + connexion sortante = alerte)
+- [x] Moteur de règles YAML : parser les conditions et les évaluer (`matchBehaviorRule`)
+- [x] Corrélation réseau + process (ex: bash + connexion sortante = alerte via `ScanConnections`)
+- [x] CLI `blast scan <chemin>` fonctionnel (scan fichier ou répertoire)
 - [ ] Kill/Suspend processus avec confirmation TUI
 - [ ] Ajouter règles YARA communautaires (Malware Bazaar)
 
@@ -170,10 +170,12 @@ BlastTui/
 ### Phase 5 — Forensic & polish (semaines 11-12)
 **Objectif :** Export, documentation, présentation portfolio
 
-- [x] Panneau forensic TUI avec timeline d'événements
-- [x] Export JSON et CSV horodatés (`ExportJSONCmd`, `ExportCSVCmd`)
-- [x] Panneau logs temps réel avec viewport scrollable (bubbles/viewport)
-- [x] Système d'alertes multi-canaux (TUI + notify-send + log fichier)
+- [x] Squelette panneau forensic TUI (timeline + `ExportJSONCmd` / `ExportCSVCmd`)
+- [x] Alimenter la timeline forensic (envoi `forensic.EventMsg` depuis monitor/security/network)
+- [x] Squelette panneau logs temps réel (viewport scrollable bubbles/viewport)
+- [x] Alimenter les logs (envoi `LogLineMsg` depuis monitor, network, security, forensic)
+- [x] Alertes multi-canaux (`alerts.Manager` + notify-send + log fichier)
+- [x] Instancier `alerts.Manager` et le connecter aux modules (CPU>90%, RAM>90%, scan, réseau)
 - [ ] Rapport HTML optionnel (avec template Go)
 - [ ] Support Windows (abstraction `pkg/sysinfo`)
 - [ ] Tests unitaires (monitor, network parser, rules engine)
@@ -187,7 +189,9 @@ BlastTui/
 |--------|--------|
 | `Tab` / `Shift+Tab` | Changer d'onglet |
 | `1` à `5` | Aller directement à l'onglet |
-| `s` | Scan YARA rapide (onglet Sécurité) |
+| `s` | Scan rapide zones à risque (onglet Sécurité) |
+| `/` | Filtrer les connexions (onglet Réseau) |
+| `c` | Effacer le filtre (onglet Réseau) |
 | `e` | Export JSON (onglet Forensic) |
 | `E` | Export CSV (onglet Forensic) |
 | `k` | Kill processus sélectionné (confirmation requise) |
@@ -196,16 +200,19 @@ BlastTui/
 ---
 
 ## Dépendances clés
-
-| Bibliothèque | Usage | CGO ? |
-|---|---|---|
-| `charmbracelet/bubbletea` | Framework TUI | Non |
-| `charmbracelet/lipgloss` | Styles terminaux | Non |
-| `charmbracelet/bubbles` | Composants (viewport, list) | Non |
-| `spf13/cobra` | CLI | Non |
-| `shirou/gopsutil` | Métriques système cross-platform | Non |
-| `google/gopacket` | Capture réseau | **Oui** (libpcap) |
-| `hillu/go-yara` | Scan YARA | **Oui** (libyara) |
-| `gen2brain/beeep` | Notifications bureau | Non |
-| `rs/zerolog` | Logging structuré | Non |
-| `gocarina/gocsv` | Export CSV | Non |
+```ASCII
++---------------------------+----------------------------------+------------------+
+|      Bibliothèque         |                 Usage            |        CGO ?     |
++---------------------------+----------------------------------+------------------+
+| `charmbracelet/bubbletea` | Framework TUI                    | Non              |
+| `charmbracelet/lipgloss`  | Styles terminaux                 | Non              |
+| `charmbracelet/bubbles`   | Composants (viewport, list)      | Non              |
+| `spf13/cobra`             | CLI                              | Non              |
+| `shirou/gopsutil`         | Métriques système cross-platform | Non              |
+| `google/gopacket`         | Capture réseau                   | **Oui** (libpcap)|
+| `hillu/go-yara`           | Scan YARA                        | **Oui** (libyara)|
+| `gen2brain/beeep`         | Notifications bureau             | Non              |
+| `rs/zerolog`              | Logging structuré                | Non              |
+| `gocarina/gocsv`          | Export CSV                       | Non              |
++---------------------------+----------------------------------+------------------+
+```
