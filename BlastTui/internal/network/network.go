@@ -5,13 +5,15 @@ package network
 
 import (
 	"bufio"
+	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
 	"strconv"
 	"strings"
-
-	tea "github.com/charmbracelet/bubbletea"
+	"sync"
+	"time"
 )
 
 // Connection représente une connexion réseau active avec son processus propriétaire.
@@ -23,6 +25,7 @@ type Connection struct {
 	State       string
 	Hostname    string // résolution DNS inverse de RemoteAddr
 	Protocol    string // "tcp" | "udp"
+	Inode       string // inode socket pour corrélation PID
 }
 
 // ListConnections lit /proc/net/tcp (et tcp6) et corrèle avec /proc/[pid]/fd.
@@ -81,24 +84,30 @@ func parseProcNetTCP(path string) ([]Connection, error) {
 		remoteAddr := hexToAddr(fields[2])
 		state := tcpState(fields[3])
 
+		inode := ""
+		if len(fields) > 9 {
+			inode = fields[9]
+		}
+
 		conns = append(conns, Connection{
 			LocalAddr:  localAddr,
 			RemoteAddr: remoteAddr,
 			State:      state,
 			Protocol:   "tcp",
+			Inode:      inode,
 		})
 	}
 	return conns, nil
 }
 
-// hexToAddr convertit "0F02000A:1F90" en "10.0.2.15:8080".
-func hexToAddr(hex string) string {
-	parts := strings.Split(hex, ":")
+// hexToAddr convertit "0F02000A:1F90" en "10.0.2.15:8080" (IPv4)
+// ou "0000000000000000FFFF00000100007F:1F90" en "[::ffff:127.0.0.1]:8080" (IPv6).
+func hexToAddr(hexAddr string) string {
+	parts := strings.Split(hexAddr, ":")
 	if len(parts) != 2 {
-		return hex
+		return hexAddr
 	}
 
-	// IP en little-endian hexadécimal
 	ipHex := parts[0]
 	portHex := parts[1]
 
@@ -112,6 +121,20 @@ func hexToAddr(hex string) string {
 		}
 		ip := net.IP(b)
 		return fmt.Sprintf("%s:%d", ip.String(), port)
+	}
+
+	if len(ipHex) == 32 { // IPv6
+		raw, err := hex.DecodeString(ipHex)
+		if err != nil {
+			return fmt.Sprintf("%s:%d", ipHex, port)
+		}
+		// /proc/net/tcp6 stocke l'IPv6 en 4 groupes de 32 bits, chacun en little-endian
+		for i := 0; i < 4; i++ {
+			group := raw[i*4 : (i+1)*4]
+			binary.BigEndian.PutUint32(group, binary.LittleEndian.Uint32(group))
+		}
+		ip := net.IP(raw)
+		return fmt.Sprintf("[%s]:%d", ip.String(), port)
 	}
 
 	return fmt.Sprintf("%s:%d", ipHex, port)
@@ -176,35 +199,57 @@ func buildInodePIDMap() (map[string]int, map[string]string) {
 	return inodePID, inodeName
 }
 
-// extractInode extrait l'inode depuis les champs /proc/net/tcp.
-// En pratique, le champ 9 (index 9) contient l'inode.
+// extractInode retourne l'inode socket stocké dans la Connection.
 func extractInode(c Connection) (string, bool) {
-	// NOTE : dans la version complète, l'inode est extrait lors du parseProcNetTCP
-	// et stocké dans Connection. Ici c'est un stub.
-	_ = c
-	return "", false
+	if c.Inode == "" || c.Inode == "0" {
+		return "", false
+	}
+	return c.Inode, true
 }
 
-// resolveHostname fait une résolution DNS inverse pour l'adresse distante.
+// dnsCache stocke les résolutions DNS avec un TTL pour éviter les lookups bloquants répétés.
+var dnsCache = struct {
+	sync.RWMutex
+	entries map[string]dnsCacheEntry
+}{entries: make(map[string]dnsCacheEntry)}
+
+type dnsCacheEntry struct {
+	hostname string
+	expires  time.Time
+}
+
+const dnsCacheTTL = 5 * time.Minute
+
+// resolveHostname fait une résolution DNS inverse pour l'adresse distante,
+// avec cache pour éviter de bloquer le thread principal.
 func resolveHostname(addr string) string {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		return ""
 	}
-	if host == "0.0.0.0" || host == "::" {
+	if host == "0.0.0.0" || host == "::" || host == "127.0.0.1" || host == "::1" {
 		return ""
 	}
-	names, err := net.LookupAddr(host)
-	if err != nil || len(names) == 0 {
-		return host
-	}
-	return strings.TrimSuffix(names[0], ".")
-}
 
-// FetchConnectionsCmd est la commande Bubbletea pour récupérer les connexions.
-func FetchConnectionsCmd() tea.Cmd {
-	return func() tea.Msg {
-		conns, _ := ListConnections()
-		return conns
+	// Vérifier le cache
+	dnsCache.RLock()
+	if entry, ok := dnsCache.entries[host]; ok && time.Now().Before(entry.expires) {
+		dnsCache.RUnlock()
+		return entry.hostname
 	}
+	dnsCache.RUnlock()
+
+	// Résolution avec timeout implicite du resolver système
+	names, err := net.LookupAddr(host)
+	hostname := host
+	if err == nil && len(names) > 0 {
+		hostname = strings.TrimSuffix(names[0], ".")
+	}
+
+	// Stocker en cache
+	dnsCache.Lock()
+	dnsCache.entries[host] = dnsCacheEntry{hostname: hostname, expires: time.Now().Add(dnsCacheTTL)}
+	dnsCache.Unlock()
+
+	return hostname
 }

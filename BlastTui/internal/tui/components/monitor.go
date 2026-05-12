@@ -55,9 +55,10 @@ func (m MonitorPanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m MonitorPanel) View() string {
 	title := styles.PanelTitle.Render("Monitoring Système")
 
+	const toGo = 1024 * 1024 * 1024
 	cpu := renderBar("CPU", m.stats.CPUPercent, 100, "%")
-	ram := renderBar("RAM", float64(m.stats.MemUsed), float64(m.stats.MemTotal), "Go")
-	disk := renderBar("Disk", float64(m.stats.DiskUsed), float64(m.stats.DiskTotal), "Go")
+	ram := renderBar("RAM", float64(m.stats.MemUsed)/toGo, float64(m.stats.MemTotal)/toGo, "Go")
+	disk := renderBar("Disk", float64(m.stats.DiskUsed)/toGo, float64(m.stats.DiskTotal)/toGo, "Go")
 
 	procs := renderProcessTable(m.stats.TopProcesses)
 

@@ -14,7 +14,8 @@ import (
 // NetworkPanel affiche les connexions actives avec PID ↔ socket ↔ DNS.
 type NetworkPanel struct {
 	connections []network.Connection
-	filter      string // filtre texte libre (TODO Phase 2)
+	filter      string // filtre texte libre
+	filtering   bool   // mode saisie filtre actif
 }
 
 func NewNetworkPanel() NetworkPanel {
@@ -45,23 +46,77 @@ func (n NetworkPanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return n, nil
 	case RefreshMsg:
 		return n, fetchConnectionsCmd()
+	case tea.KeyMsg:
+		if n.filtering {
+			switch msg.String() {
+			case "enter", "esc":
+				n.filtering = false
+				if msg.String() == "esc" {
+					n.filter = ""
+				}
+			case "backspace":
+				if len(n.filter) > 0 {
+					n.filter = n.filter[:len(n.filter)-1]
+				}
+			default:
+				if len(msg.String()) == 1 {
+					n.filter += msg.String()
+				}
+			}
+			return n, nil
+		}
+		switch msg.String() {
+		case "/":
+			n.filtering = true
+			n.filter = ""
+		case "c":
+			n.filter = ""
+		}
 	}
 	return n, nil
+}
+
+// filteredConnections retourne les connexions qui matchent le filtre.
+func (n NetworkPanel) filteredConnections() []network.Connection {
+	if n.filter == "" {
+		return n.connections
+	}
+	f := strings.ToLower(n.filter)
+	var result []network.Connection
+	for _, c := range n.connections {
+		line := strings.ToLower(fmt.Sprintf("%d %s %s %s %s %s",
+			c.PID, c.ProcessName, c.LocalAddr, c.RemoteAddr, c.State, c.Hostname))
+		if strings.Contains(line, f) {
+			result = append(result, c)
+		}
+	}
+	return result
 }
 
 func (n NetworkPanel) View() string {
 	title := styles.PanelTitle.Render("Surveillance Réseau")
 	subtitle := styles.TextMuted.Render("PID ↔ Socket ↔ Destination DNS")
 
+	// Barre de filtre
+	filterBar := ""
+	if n.filtering {
+		filterBar = styles.AlertWarning.Render("Filtre: ") + n.filter + "█"
+	} else if n.filter != "" {
+		filterBar = styles.TextMuted.Render("Filtre: "+n.filter+" ") +
+			styles.TextMuted.Render("[c] effacer  [/] modifier")
+	}
+
 	header := fmt.Sprintf("%-8s %-20s %-22s %-22s %-10s %-30s",
 		"PID", "PROCESSUS", "LOCAL", "DISTANT", "ÉTAT", "HOSTNAME")
 	header = styles.TextMuted.Render(header)
+
+	filtered := n.filteredConnections()
 
 	var rows []string
 	rows = append(rows, header)
 	rows = append(rows, strings.Repeat("─", 120))
 
-	for _, c := range n.connections {
+	for _, c := range filtered {
 		state := c.State
 		stateStyle := lipgloss.NewStyle()
 		switch state {
@@ -84,19 +139,23 @@ func (n NetworkPanel) View() string {
 		rows = append(rows, row)
 	}
 
-	if len(n.connections) == 0 {
+	if len(filtered) == 0 && n.filter != "" {
+		rows = append(rows, styles.TextMuted.Render("  Aucune connexion correspondant au filtre"))
+	} else if len(filtered) == 0 {
 		rows = append(rows, styles.TextMuted.Render("  Aucune connexion active..."))
 	}
 
 	footer := styles.TextMuted.Render(
-		fmt.Sprintf("\n  %d connexion(s) active(s)", len(n.connections)),
+		fmt.Sprintf("\n  %d/%d connexion(s)  [/] Filtrer", len(filtered), len(n.connections)),
 	)
 
+	parts := []string{title, subtitle, ""}
+	if filterBar != "" {
+		parts = append(parts, filterBar, "")
+	}
+	parts = append(parts, strings.Join(rows, "\n"), footer)
+
 	return styles.PanelBorder.Render(
-		lipgloss.JoinVertical(lipgloss.Left,
-			title, subtitle, "",
-			strings.Join(rows, "\n"),
-			footer,
-		),
+		lipgloss.JoinVertical(lipgloss.Left, parts...),
 	)
 }

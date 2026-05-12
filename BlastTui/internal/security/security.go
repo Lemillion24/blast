@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -100,7 +102,7 @@ func (s *Scanner) LoadRules() error {
 	return nil
 }
 
-// ScanFile analyse un fichier avec toutes les règles disponibles.
+// ScanFile analyse un fichier avec toutes les règles comportementales YAML.
 func (s *Scanner) ScanFile(path string) ([]Alert, error) {
 	var alerts []Alert
 
@@ -108,10 +110,35 @@ func (s *Scanner) ScanFile(path string) ([]Alert, error) {
 	// matches, err := s.yaraScanner.ScanFile(path)
 	// for _, m := range matches { alerts = append(alerts, yaraMatchToAlert(m, path)) }
 
-	// Stub : vérifier l'extension comme exemple comportemental
-	if filepath.Ext(path) == ".sh" {
-		info, err := os.Stat(path)
-		if err == nil && info.Mode()&0o111 != 0 {
+	info, err := os.Stat(path)
+	if err != nil {
+		return alerts, nil
+	}
+
+	// Évaluer chaque règle comportementale YAML
+	for _, rule := range s.behaviorRules {
+		if matchBehaviorRule(rule, path, info) {
+			alerts = append(alerts, Alert{
+				Timestamp: time.Now(),
+				Severity:  rule.Severity,
+				RuleName:  rule.Name,
+				Target:    path,
+				Detail:    rule.Description,
+				Source:    "behavior",
+			})
+		}
+	}
+
+	// Détection générique : script exécutable (si aucune règle YAML ne l'a couvert)
+	if filepath.Ext(path) == ".sh" && info.Mode()&0o111 != 0 {
+		alreadyCovered := false
+		for _, a := range alerts {
+			if a.Target == path {
+				alreadyCovered = true
+				break
+			}
+		}
+		if !alreadyCovered {
 			alerts = append(alerts, Alert{
 				Timestamp: time.Now(),
 				Severity:  "medium",
@@ -124,6 +151,103 @@ func (s *Scanner) ScanFile(path string) ([]Alert, error) {
 	}
 
 	return alerts, nil
+}
+
+// matchBehaviorRule évalue les conditions d'une règle YAML sur un fichier.
+// Conditions supportées :
+//   - file_extension: ".sh|.py|.pl" (regex sur l'extension)
+//   - file_executable: "true" (fichier avec bit d'exécution)
+//   - file_hidden: "true" (nom commence par .)
+//   - file_in_tmp: "true" (dans /tmp, /dev/shm, /var/tmp)
+//   - file_size_gt: "1048576" (taille en bytes)
+//   - process_name: "bash|sh|zsh" (regex, pour corrélation future)
+func matchBehaviorRule(rule BehaviorRule, path string, info os.FileInfo) bool {
+	for key, value := range rule.Conditions {
+		switch key {
+		case "file_extension":
+			ext := filepath.Ext(path)
+			matched, _ := regexp.MatchString("^("+value+")$", ext)
+			if !matched {
+				return false
+			}
+		case "file_executable":
+			if value == "true" && info.Mode()&0o111 == 0 {
+				return false
+			}
+		case "file_hidden":
+			if value == "true" && !strings.HasPrefix(filepath.Base(path), ".") {
+				return false
+			}
+		case "file_in_tmp":
+			if value == "true" {
+				inTmp := strings.HasPrefix(path, "/tmp") ||
+					strings.HasPrefix(path, "/dev/shm") ||
+					strings.HasPrefix(path, "/var/tmp")
+				if !inTmp {
+					return false
+				}
+			}
+		case "file_size_gt":
+			var threshold int64
+			fmt.Sscanf(value, "%d", &threshold)
+			if info.Size() <= threshold {
+				return false
+			}
+		case "process_name", "has_outbound_connection", "connection_port_not_in":
+			// Conditions réseau/process : pas évaluables sur un fichier seul,
+			// évaluées séparément dans ScanConnections()
+			continue
+		default:
+			// Condition inconnue — ignorer plutôt que bloquer
+			continue
+		}
+	}
+	return true
+}
+
+// ScanConnections évalue les règles comportementales qui impliquent
+// une corrélation processus ↔ connexion réseau (ex: reverse shell detection).
+func (s *Scanner) ScanConnections(processName string, remoteAddr string, remotePort int) []Alert {
+	var alerts []Alert
+
+	for _, rule := range s.behaviorRules {
+		namePattern, hasName := rule.Conditions["process_name"]
+		_, hasOutbound := rule.Conditions["has_outbound_connection"]
+
+		if !hasName || !hasOutbound {
+			continue
+		}
+
+		matched, _ := regexp.MatchString("^("+namePattern+")$", processName)
+		if !matched {
+			continue
+		}
+
+		// Vérifier l'exclusion de ports
+		if excludePorts, ok := rule.Conditions["connection_port_not_in"]; ok {
+			portStr := fmt.Sprintf("%d", remotePort)
+			excluded := false
+			for _, p := range strings.Split(excludePorts, ",") {
+				if strings.TrimSpace(p) == portStr {
+					excluded = true
+					break
+				}
+			}
+			if excluded {
+				continue
+			}
+		}
+
+		alerts = append(alerts, Alert{
+			Timestamp: time.Now(),
+			Severity:  rule.Severity,
+			RuleName:  rule.Name,
+			Target:    processName,
+			Detail:    fmt.Sprintf("%s → %s:%d", processName, remoteAddr, remotePort),
+			Source:    "behavior",
+		})
+	}
+	return alerts
 }
 
 // RulesLoadedMsg transporte les règles chargées depuis le disque.

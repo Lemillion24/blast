@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
+	"github.com/Lemillion24/blast/internal/security"
 	"github.com/Lemillion24/blast/internal/tui"
 	"github.com/spf13/cobra"
 )
@@ -67,11 +69,49 @@ var versionCmd = &cobra.Command{
 
 var scanCmd = &cobra.Command{
 	Use:   "scan [chemin]",
-	Short: "Lancer un scan YARA sur un fichier ou répertoire",
+	Short: "Lancer un scan de sécurité sur un fichier ou répertoire",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		fmt.Printf("Scan YARA de : %s\n", args[0])
-		// TODO Phase 3 : appeler internal/security.ScanPath(args[0])
+		target := args[0]
+		fmt.Printf("Scan de : %s\n", target)
+
+		scanner := security.NewScanner("rules")
+		if err := scanner.LoadRules(); err != nil {
+			fmt.Fprintf(os.Stderr, "Erreur chargement règles: %v\n", err)
+		}
+
+		var allAlerts []security.Alert
+		info, err := os.Stat(target)
+		if err != nil {
+			return fmt.Errorf("cible introuvable: %w", err)
+		}
+
+		if info.IsDir() {
+			err = filepath.Walk(target, func(path string, fi os.FileInfo, err error) error {
+				if err != nil || fi.IsDir() {
+					return nil
+				}
+				fileAlerts, _ := scanner.ScanFile(path)
+				allAlerts = append(allAlerts, fileAlerts...)
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+		} else {
+			fileAlerts, _ := scanner.ScanFile(target)
+			allAlerts = append(allAlerts, fileAlerts...)
+		}
+
+		if len(allAlerts) == 0 {
+			fmt.Println("\nAucune menace détectée.")
+		} else {
+			fmt.Printf("\n%d alerte(s) détectée(s) :\n", len(allAlerts))
+			for _, a := range allAlerts {
+				fmt.Printf("  [%s] %s — %s\n    → %s\n",
+					a.Severity, a.RuleName, a.Target, a.Detail)
+			}
+		}
 		return nil
 	},
 }
