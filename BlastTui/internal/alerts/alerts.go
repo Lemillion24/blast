@@ -51,7 +51,7 @@ type Notification struct {
 
 // NewManager crée un Manager d'alertes avec fichier log et channel TUI.
 func NewManager(logPath string, tuiChan chan<- Notification) (*Manager, error) {
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("ouverture log alertes: %w", err)
 	}
@@ -71,7 +71,7 @@ func (m *Manager) Send(level Level, title, message string) {
 		Level:     level,
 		Title:     title,
 		Message:   message,
-		Timestamp: time.Now(),
+		Timestamp: time.Now().UTC(),
 	}
 
 	// 1. Log fichier (toujours)
@@ -106,7 +106,9 @@ func (m *Manager) Send(level Level, title, message string) {
 		select {
 		case m.tuiChannel <- notif:
 		default:
-			// Canal plein, on drop plutôt que bloquer
+			m.logger.Warn().
+				Str("title", title).
+				Msg("Canal TUI plein, notification ignorée")
 		}
 	}
 }

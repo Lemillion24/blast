@@ -5,9 +5,13 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/Lemillion24/blast/internal/alerts"
+	"github.com/Lemillion24/blast/internal/agentapi"
+	"github.com/Lemillion24/blast/internal/config"
 	"github.com/Lemillion24/blast/internal/security"
-	"github.com/Lemillion24/blast/internal/tui"
+	"github.com/Lemillion24/blast/internal/tui/app"
 	"github.com/spf13/cobra"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 var (
@@ -49,7 +53,56 @@ func init() {
 
 // runTUI lance l'interface TUI interactive.
 func runTUI() error {
-	return tui.Start()
+	// Charger config initiale
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		fmt.Printf("[CONFIG] Erreur chargement: %v\n", err)
+		cfg = &config.Config{}
+	}
+
+	// Initialiser les dépendances
+	alertChan := make(chan alerts.Notification, 64)
+
+	// Initialiser le gestionnaire d'alertes
+	alertManager, err := alerts.NewManager("logs/blast_alerts.log", alertChan)
+	if err != nil {
+		return fmt.Errorf("erreur initialisation alert manager: %w", err)
+	}
+
+	// Scanner pour la corrélation réseau
+	scanner := security.NewScanner("rules", &cfg.Yara)
+	_ = scanner.LoadRules()
+
+	// Client IA Agent avec circuit breaker
+	agentClient := agentapi.NewBreakerClient("", agentapi.BreakerConfig{})
+
+	// Créer l'AppModel avec injection de dépendances
+	deps := app.Dependencies{
+		AlertManager: alertManager,
+		AlertChan:    alertChan,
+		Scanner:      scanner,
+		AgentClient:  agentClient,
+		Config:       cfg,
+		ConfigPath:   configPath,
+	}
+
+	model := app.NewAppModel(deps)
+
+	p := tea.NewProgram(
+		model,
+		tea.WithAltScreen(),
+		tea.WithMouseCellMotion(),
+	)
+
+	_, err = p.Run()
+	// Nettoyage
+	if alertManager != nil {
+		alertManager.Close()
+	}
+	if agentClient != nil {
+		agentClient.Close()
+	}
+	return err
 }
 
 // runDaemon lance BLAST en mode daemon (service arrière-plan).
@@ -75,7 +128,14 @@ var scanCmd = &cobra.Command{
 		target := args[0]
 		fmt.Printf("Scan de : %s\n", target)
 
-		scanner := security.NewScanner("rules")
+		// Load config for YARA settings
+		cfg, err := config.LoadConfig(configPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[CONFIG] Erreur chargement: %v\n", err)
+			cfg = &config.Config{}
+		}
+
+		scanner := security.NewScanner("rules", &cfg.Yara)
 		if err := scanner.LoadRules(); err != nil {
 			fmt.Fprintf(os.Stderr, "Erreur chargement règles: %v\n", err)
 		}
@@ -87,9 +147,14 @@ var scanCmd = &cobra.Command{
 		}
 
 		if info.IsDir() {
+			var depth int
 			err = filepath.Walk(target, func(path string, fi os.FileInfo, err error) error {
 				if err != nil || fi.IsDir() {
 					return nil
+				}
+				depth++
+				if depth > 10000 {
+					return filepath.SkipAll
 				}
 				fileAlerts, _ := scanner.ScanFile(path)
 				allAlerts = append(allAlerts, fileAlerts...)

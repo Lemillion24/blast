@@ -23,6 +23,16 @@ security:
     - /dev/shm
     - /var/tmp
 
+yara:
+  binary_path: ""          # chemin absolu vers binaire yara (vide = auto-detect via PATH)
+  rules_dir: "rules/yara"  # répertoire des règles YARA (.yar, .yara)
+  allowed_scan_roots:      # répertoires autorisés pour scan (sécurité)
+    - "/tmp"
+    - "/dev/shm"
+    - "/var/tmp"
+    - "/home"
+    - "/opt"
+
 forensic:
   export_dir: exports/     # répertoire des exports JSON/CSV
   max_events: 500          # nombre max d'événements en mémoire

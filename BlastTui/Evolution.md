@@ -143,6 +143,127 @@ Ce document retrace l'evolution du projet BLAST : fonctionnalites implementees, 
 
 ---
 
+## Session 2026-05-12 — Correction des patterns et anti-patterns
+
+### Audit realise
+
+Audit complet du codebase par un expert en ingenierie logicielle et securite informatique.
+21 problemes identifies, classes par criticite (critique, haute, moyenne, faible).
+Cette session corrige les 10 problemes de pattern les plus impactants.
+
+### Corrections apportees
+
+**18. Bubble sort O(n2) remplace par sort.Slice — `monitor.go`**
+- Probleme : le tri des processus par CPU utilisait un bubble sort O(n2) naif.
+  Sur un systeme avec 500+ processus, la complexite quadratique ralentissait
+  inutilement chaque tick de rafraichissement (1 fois/seconde)
+- Correction : remplacement par `sort.Slice()` qui utilise un introsort O(n log n).
+  Import `sort` ajoute, 6 lignes remplacees par 3
+
+**19. Injection regex via regles YAML — `security.go`**
+- Probleme : les champs `file_extension` et `process_name` des regles YAML etaient
+  injectes directement dans `regexp.MatchString("^("+value+")$", ...)` sans validation.
+  Une regle malformee pouvait causer un ReDoS (backtracking exponentiel).
+  De plus, `regexp.MatchString` recompilait la regex a chaque appel (pas de cache)
+- Correction :
+  - Nouveau type `compiledBehaviorRule` qui encapsule `BehaviorRule` avec des champs
+    `fileExtensionRe *regexp.Regexp` et `processNameRe *regexp.Regexp` pre-compiles
+  - Nouvelle fonction `compileRule()` appelee au chargement (`LoadRules`) :
+    valide la severity, valide l'action, compile les regex, pre-parse `file_size_gt`
+  - Si une regex est invalide, la regle est rejetee avec un message d'erreur explicite
+    au lieu d'etre chargee silencieusement
+  - `matchBehaviorRule()` et `ScanConnections()` utilisent les regex pre-compilees
+  - Plus aucun appel a `regexp.MatchString` dans le code
+
+**20. Validation des regles YAML — `security.go`**
+- Probleme : les regles etaient deserializees et utilisees sans aucune validation.
+  `severity` pouvait etre n'importe quelle string, `action` aussi,
+  `file_size_gt` avec une valeur non-numerique donnait threshold=0 (matche tout)
+- Correction :
+  - Whitelists `validSeverities` et `validActions` verifiees dans `compileRule()`
+  - `file_size_gt` pre-parse avec `strconv.ParseInt` — erreur explicite si non-numerique
+  - `LoadRules()` collecte toutes les erreurs et les remonte dans un message agrege
+    au lieu de `continue` silencieux
+
+**21. Walk /tmp sans limite — `security.go`**
+- Probleme : `QuickScanCmd()` faisait un `filepath.Walk` recursif sur `/tmp`, `/dev/shm`,
+  `/var/tmp` sans limite. Sur un systeme avec un /tmp rempli (conteneurs, builds CI),
+  le scan pouvait bloquer le goroutine pendant des minutes et consommer beaucoup de memoire
+- Correction : constante `maxWalkFiles = 10000`. Le Walk s'arrete avec `filepath.SkipAll`
+  une fois la limite atteinte. Compteur `fileCount` incremente avant chaque `ScanFile`
+
+**22. Flood d'alertes sans deduplication — `model.go`**
+- Probleme : a chaque tick (1s), si CPU > 90%, une alerte HIGH etait levee.
+  Ca generait 1 alerte/seconde tant que la charge etait haute, soit 60 alertes/minute
+  dans le forensic, les logs, et en notification desktop (beeep.Notify a chaque fois).
+  Meme probleme pour les alertes RAM et les alertes reseau
+- Correction :
+  - Nouvelle constante `alertCooldown = 30 * time.Second`
+  - Nouveau champ `lastAlertTime map[string]time.Time` dans `AppModel`
+  - Nouvelle methode `raiseAlertWithCooldown(key, ...)` qui verifie le dernier timestamp
+    pour la cle donnee et ignore l'alerte si le cooldown n'est pas expire
+  - Les alertes CPU/RAM utilisent les cles `"cpu_high"` et `"ram_high"`
+  - Les alertes reseau utilisent la cle `"net_{rule}_{host}_{port}"`
+  - Les alertes de scan (declenchees manuellement) n'ont pas de cooldown
+
+**23. Race condition TOCTOU sur le DNS cache — `network.go`**
+- Probleme : le cache DNS utilisait un pattern RLock/RUnlock puis Lock/Unlock separes.
+  Entre le RUnlock et le Lock, un autre goroutine pouvait ecrire la meme entree.
+  Ce n'etait pas un bug grave (double resolution benigne) mais c'est un anti-pattern
+  qui peut masquer des bugs reels dans du code plus complexe
+- Correction : remplacement du `sync.RWMutex` par un `sync.Mutex` unique.
+  Le check et le write utilisent le meme lock. La resolution DNS se fait hors du lock
+  (entre Unlock et Lock) donc pas de contention sur le resolver. Les doublons sont
+  benignes et le Mutex est plus simple a raisonner
+
+**24. buildInodePIDMap reconstruit a chaque seconde — `network.go`**
+- Probleme : `buildInodePIDMap()` scannait tout `/proc` a chaque appel de
+  `ListConnections()` (1 fois/seconde). Sur un systeme avec 500 processus et
+  10k file descriptors, ca faisait des milliers de syscalls par seconde inutilement
+- Correction :
+  - Nouveau cache `inodeCache` avec `sync.Mutex`, maps PID/Name et timestamp d'expiration
+  - Constante `inodeCacheTTL = 2 * time.Second` — la map est reconstruite au maximum
+    toutes les 2 secondes (compromis entre fraicheur et performance)
+  - Nouvelle fonction `getCachedInodePIDMap()` qui retourne le cache si valide,
+    ou reconstruit et met en cache sinon
+  - `ListConnections()` appelle `getCachedInodePIDMap()` au lieu de `buildInodePIDMap()`
+
+**25. Graceful shutdown casse — `model.go`**
+- Probleme : `Start()` passait `model` (value type) a `tea.NewProgram()` puis appelait
+  `model.alertManager.Close()` sur la copie locale. Bubbletea travaillait sur sa propre
+  copie du modele, donc le Close() s'executait sur le modele initial qui n'avait jamais
+  recu de messages. Le fichier de log pouvait ne pas etre flush correctement
+- Correction : `AppModel` est maintenant passe comme `*AppModel` (pointeur) a
+  `tea.NewProgram()`. Les methodes `Init`, `Update`, `View` sont sur `*AppModel`.
+  Le `Close()` apres `p.Run()` agit sur le meme objet que Bubbletea a utilise
+
+**26. Permissions trop larges sur le log d'alertes — `alerts.go`**
+- Probleme : le fichier `blast_alerts.log` etait cree avec les permissions `0o640`
+  (lisible par le groupe). Pour un outil de securite qui logge des alertes sensibles
+  (PIDs, connexions, chemins suspects), le groupe ne devrait pas avoir acces
+- Correction : permissions changees a `0o600` (lecture/ecriture owner uniquement)
+
+### Problemes identifies mais non corriges (prochaines sessions)
+
+- **Config YAML jamais lue** : `config/blast.yaml` existe mais aucun code ne le parse.
+  Toutes les valeurs sont hardcodees. Necessite un refactor pour injecter la config
+  dans `New()` et propager aux modules
+- **Chemins relatifs hardcodes** : `"logs/blast_alerts.log"`, `"rules"`, `"exports"`.
+  Cassent si le binaire est lance depuis un autre repertoire. Le flag `--config` existe
+  mais n'est jamais lu. Necessite de passer `configPath` a travers la stack
+- **Scanner recree dans LoadRulesCmd/QuickScanCmd** : ces fonctions creent un nouveau
+  `Scanner` au lieu d'utiliser celui de `AppModel.scanner`. Les regles ne sont pas partagees.
+  Necessite de passer le scanner en parametre des Cmd
+- **Erreurs silencieusement ignorees** : pattern `_, err := ...; continue` dans
+  monitor, network, forensic. Necessite un logger interne pour les erreurs non-fatales
+- **Couplage TUI/metier** : `model.go` contient la logique d'evaluation des seuils
+  (CPU>90%, RAM>90%) et la correlation reseau. Devrait etre extrait dans un module
+  `internal/engine` ou similaire pour permettre les tests unitaires
+- **Repertoires vides** : `internal/daemon/`, `internal/rules/`, `pkg/procfs/`,
+  `pkg/sysinfo/` sont des placeholders vides. A supprimer ou implementer
+
+---
+
 ## Etat actuel du projet
 
 ### Fonctionnel

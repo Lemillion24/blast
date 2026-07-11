@@ -1,8 +1,9 @@
 // Package forensic enregistre les événements de sécurité dans une timeline
-// et permet leur export en JSON ou CSV pour analyse externe.
+// et permet leur export en JSON, CSV ou STIX pour analyse externe.
 package forensic
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,16 +11,21 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/gocarina/gocsv"
+
+	"github.com/Lemillion24/blast/internal/forensic"
+	"github.com/Lemillion24/blast/internal/tui/styles"
 )
 
 // Event représente un événement enregistré dans la timeline forensic.
 type Event struct {
-	Timestamp time.Time `json:"timestamp" csv:"timestamp"`
-	Type      string    `json:"type"      csv:"type"`   // "ALERT" | "SCAN" | "NET" | "INFO"
-	Source    string    `json:"source"    csv:"source"` // module émetteur
-	Detail    string    `json:"detail"    csv:"detail"`
-	Severity  string    `json:"severity"  csv:"severity"`
-	PID       int       `json:"pid,omitempty" csv:"pid"`
+	ID        int64     `json:"id" csv:"id"`                 // Identifiant unique (auto-incrémenté en DB)
+	Timestamp time.Time `json:"timestamp" csv:"timestamp"`   // Timestamp de l'événement (Unix nano)
+	Type      string    `json:"type"      csv:"type"`        // "ALERT" | "SCAN" | "NET" | "INFO"
+	Source    string    `json:"source"    csv:"source"`      // Module émetteur: "monitor", "network", "security", "agent"
+	Severity  string    `json:"severity"  csv:"severity"`    // "critical" | "high" | "medium" | "low" | "info"
+	Detail    string    `json:"detail"    csv:"detail"`      // JSON ou texte
+	PID       int       `json:"pid,omitempty" csv:"pid"`     // PID optionnel du processus source
+	CreatedAt time.Time `json:"created_at" csv:"created_at"` // Timestamp d'insertion en DB (Unix nano)
 }
 
 // EventMsg est le message Bubbletea transportant un nouvel événement.
@@ -39,10 +45,10 @@ func NewRecorder(logDir string) *Recorder {
 	return &Recorder{logDir: logDir}
 }
 
-// Record ajoute un événement à la timeline.
+// Record ajoute un événement à la timeline. Les timestamps sont en UTC.
 func (r *Recorder) Record(e Event) {
 	if e.Timestamp.IsZero() {
-		e.Timestamp = time.Now()
+		e.Timestamp = time.Now().UTC()
 	}
 	r.events = append(r.events, e)
 }
@@ -96,6 +102,108 @@ func ExportCSVCmd(events []Event) tea.Cmd {
 	return func() tea.Msg {
 		r := NewRecorder("exports")
 		path, err := r.ExportCSV(events)
+		if err != nil {
+			return ExportDoneMsg("ERREUR: " + err.Error())
+		}
+		return ExportDoneMsg(path)
+	}
+}
+
+// ExportHTMLCmd est la commande Bubbletea pour l'export HTML interactif (non-bloquant).
+func ExportHTMLCmd(events []Event) tea.Cmd {
+	return func() tea.Msg {
+		r := NewRecorder("exports")
+		path, err := r.ExportHTML(events)
+		if err != nil {
+			return ExportDoneMsg("ERREUR: " + err.Error())
+		}
+		return ExportDoneMsg(path)
+	}
+}
+
+// ExportHTML écrit la timeline complète en HTML interactif dans exports/.
+func (r *Recorder) ExportHTML(events []Event) (string, error) {
+	if err := os.MkdirAll(r.logDir, 0o750); err != nil {
+		return "", err
+	}
+	filename := fmt.Sprintf("%s/blast_timeline_%s.html",
+		r.logDir, time.Now().Format("20060102_150405"))
+
+	// Utiliser EventStore pour générer le HTML via son template
+	// On crée un EventStore temporaire en mémoire pour utiliser ExportHTML
+	ctx := context.Background()
+	tmpDir := os.TempDir()
+	tmpDB := fmt.Sprintf("%s/blast_export_%d.db", tmpDir, time.Now().UnixNano())
+	store, err := forensic.NewEventStore(tmpDB)
+	if err != nil {
+		return "", fmt.Errorf("create temp store: %w", err)
+	}
+	defer store.Close()
+	defer os.Remove(tmpDB)
+
+	// Insérer les événements dans le store temporaire
+	for _, e := range events {
+		if err := store.Insert(ctx, e); err != nil {
+			return "", fmt.Errorf("insert event: %w", err)
+		}
+	}
+
+	// Exporter en HTML
+	f, err := os.Create(filename)
+	if err != nil {
+		return "", fmt.Errorf("create html file: %w", err)
+	}
+	defer f.Close()
+
+	if err := store.ExportHTML(ctx, f, forensic.QueryOptions{Limit: len(events)}); err != nil {
+		return "", fmt.Errorf("export html: %w", err)
+	}
+
+	return filename, nil
+}
+
+// ExportSTIX écrit la timeline complète en STIX 2.1 bundle dans exports/.
+func (r *Recorder) ExportSTIX(events []Event) (string, error) {
+	if err := os.MkdirAll(r.logDir, 0o750); err != nil {
+		return "", err
+	}
+	filename := fmt.Sprintf("%s/blast_timeline_%s.stix.json",
+		r.logDir, time.Now().Format("20060102_150405"))
+
+	ctx := context.Background()
+	tmpDir := os.TempDir()
+	tmpDB := fmt.Sprintf("%s/blast_export_%d.db", tmpDir, time.Now().UnixNano())
+	store, err := forensic.NewEventStore(tmpDB)
+	if err != nil {
+		return "", fmt.Errorf("create temp store: %w", err)
+	}
+	defer store.Close()
+	defer os.Remove(tmpDB)
+
+	for _, e := range events {
+		if err := store.Insert(ctx, e); err != nil {
+			return "", fmt.Errorf("insert event: %w", err)
+		}
+	}
+
+	f, err := os.Create(filename)
+	if err != nil {
+		return "", fmt.Errorf("create stix file: %w", err)
+	}
+	defer f.Close()
+
+	if err := store.Export(ctx, f, "stix", forensic.QueryOptions{Limit: len(events)}); err != nil {
+		return "", fmt.Errorf("export stix: %w", err)
+	}
+
+	return filename, nil
+}
+
+// ExportSTIXCmd est la commande Bubbletea pour l'export STIX 2.1 (non-bloquant).
+func ExportSTIXCmd(events []Event) tea.Cmd {
+	return func() tea.Msg {
+		r := NewRecorder("exports")
+		path, err := r.ExportSTIX(events)
 		if err != nil {
 			return ExportDoneMsg("ERREUR: " + err.Error())
 		}

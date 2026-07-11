@@ -42,6 +42,12 @@ func (f ForensicPanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "E":
 			f.exporting = true
 			return f, forensic.ExportCSVCmd(f.events)
+		case "h":
+			f.exporting = true
+			return f, forensic.ExportHTMLCmd(f.events)
+		case "S":
+			f.exporting = true
+			return f, forensic.ExportSTIXCmd(f.events)
 		}
 	case forensic.ExportDoneMsg:
 		f.exporting = false
@@ -84,7 +90,7 @@ func (f ForensicPanel) View() string {
 		exportStatus = styles.TextMuted.Render("  Exporté : " + f.lastExport)
 	}
 
-	hint := styles.TextMuted.Render("[e] Export JSON  [E] Export CSV  [c] Effacer")
+	hint := styles.TextMuted.Render("[e] Export JSON  [E] Export CSV  [h] Export HTML  [S] Export STIX  [c] Effacer")
 
 	return styles.PanelBorder.Render(
 		lipgloss.JoinVertical(lipgloss.Left,

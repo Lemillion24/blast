@@ -1,0 +1,48 @@
+# ─── Go ───
+BlastTui/blast
+BlastTui/vendor/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# ─── Python ───
+agent/.venv/
+agent/__pycache__/
+**/__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+*.egg
+
+# ─── C++ ───
+probes/build/
+*.o
+*.obj
+*.a
+*.out
+
+# ─── IDE ───
+.idea/
+.vscode/
+.opencode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# ─── Runtime ───
+logs/
+exports/
+*.log
+*.pid
+
+# ─── Env ───
+.env
+.env.local
+
+# ─── AI md ───
+*.md

@@ -3,6 +3,9 @@
 package monitor
 
 import (
+	"fmt"
+	"sort"
+
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/mem"
@@ -95,14 +98,10 @@ func topProcesses(n int) ([]ProcessInfo, error) {
 		})
 	}
 
-	// Tri par CPU décroissant (bubble sort simple pour lisibilité)
-	for i := 0; i < len(infos)-1; i++ {
-		for j := i + 1; j < len(infos); j++ {
-			if infos[j].CPUPercent > infos[i].CPUPercent {
-				infos[i], infos[j] = infos[j], infos[i]
-			}
-		}
-	}
+	// Tri par CPU décroissant — O(n log n)
+	sort.Slice(infos, func(i, j int) bool {
+		return infos[i].CPUPercent > infos[j].CPUPercent
+	})
 
 	if n > len(infos) {
 		n = len(infos)
@@ -110,21 +109,68 @@ func topProcesses(n int) ([]ProcessInfo, error) {
 	return infos[:n], nil
 }
 
+// protectedPIDs sont des PID système critiques qui ne doivent jamais être kill/suspend.
+var protectedPIDs = map[int32]bool{
+	1:   true, // init/systemd
+	2:   true, // kthreadd
+	0:   true, // swapper
+	-1:  true, // invalid
+}
+
+// protectedProcessNames sont des processus système protégés par nom.
+var protectedProcessNames = map[string]bool{
+	"systemd": true, "init": true, "kthreadd": true,
+	"kernel": true, "kworker": true, "ksoftirqd": true,
+}
+
+// checkProcessSafe vérifie qu'un PID n'est pas un processus système critique.
+func checkProcessSafe(p *process.Process) error {
+	pid := p.Pid
+	if protectedPIDs[pid] {
+		return fmt.Errorf("kill/suspend refused: PID %d is a protected system process", pid)
+	}
+	name, _ := p.Name()
+	if protectedProcessNames[name] {
+		return fmt.Errorf("kill/suspend refused: process %q is protected", name)
+	}
+	uids, _ := p.Uids()
+	if len(uids) > 0 && uids[0] == 0 {
+		// Processus root — double vérification
+		if protectedProcessNames[name] {
+			return fmt.Errorf("kill/suspend refused: root process %q is protected", name)
+		}
+	}
+	return nil
+}
+
 // KillProcess envoie SIGKILL au processus identifié par son PID.
-// Toujours appelé après confirmation explicite de l'utilisateur dans le TUI.
+// Vérifie que le processus n'est pas un processus système protégé.
 func KillProcess(pid int32) error {
 	p, err := process.NewProcess(pid)
 	if err != nil {
+		return fmt.Errorf("kill process %d: creation: %w", pid, err)
+	}
+	if err := checkProcessSafe(p); err != nil {
 		return err
 	}
-	return p.Kill()
+	if err := p.Kill(); err != nil {
+		return fmt.Errorf("kill process %d: kill: %w", pid, err)
+	}
+	return nil
 }
 
 // SuspendProcess envoie SIGSTOP pour mettre en pause (quarantaine) un processus.
+// Vérifie que le processus n'est pas un processus système protégé.
 func SuspendProcess(pid int32) error {
 	p, err := process.NewProcess(pid)
 	if err != nil {
+		return fmt.Errorf("suspend process %d: creation: %w", pid, err)
+	}
+	if err := checkProcessSafe(p); err != nil {
 		return err
 	}
-	return p.Suspend()
+	if err := p.Suspend(); err != nil {
+		return fmt.Errorf("suspend process %d: suspend: %w", pid, err)
+	}
+	return nil
 }

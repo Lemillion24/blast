@@ -50,6 +50,14 @@ go run ./cmd/blast/
 # Avec privilèges réseau (lecture /proc complète)
 sudo go run ./cmd/blast/
 
+# Avec l'agent IA (dans un autre terminal)
+cd blast
+source agent/.venv/bin/activate
+PYTHONPATH="$PWD" python3 -m uvicorn agent.api.server:app --host 0.0.0.0 --port 8080
+
+# Lancement tout-en-un
+cd blast && ./scripts/dev.sh
+
 # Mode daemon
 go run ./cmd/blast/ --daemon
 
@@ -66,34 +74,37 @@ go build -o blast ./cmd/blast/
 
 ---
 
-## Architecture
+## Architecture complète
 
 ```
-BlastTui/
-├── cmd/blast/            # Point d'entrée + CLI (cobra)
-│   └── main.go           #   → lance tui.Start() ou le daemon
-├── internal/
-│   ├── tui/              # Interface utilisateur (bubbletea)
-│   │   ├── model.go      #   AppModel racine, 5 onglets, dispatch TickMsg → RefreshMsg
-│   │   ├── components/   #   Un fichier par panneau (chacun implémente tea.Model)
-│   │   │   ├── monitor.go
-│   │   │   ├── network.go
-│   │   │   ├── security.go
-│   │   │   ├── forensic.go
-│   │   │   └── logs.go
-│   │   └── styles/       #   Palette de couleurs et styles lipgloss
-│   ├── monitor/          # Métriques système (/proc, gopsutil)
-│   ├── network/          # Connexions réseau PID↔socket↔DNS via /proc/net/tcp
-│   ├── security/         # YARA + règles comportementales YAML
-│   ├── forensic/         # Timeline + export JSON/CSV
-│   └── alerts/           # Notifications multi-canaux (TUI + notify-send + log)
-├── config/
-│   └── blast.yaml        # Configuration (rechargement à chaud prévu Phase 4)
-├── rules/
-│   ├── yara/             # Règles YARA (.yar)
-│   └── custom/           # Règles comportementales (.yaml)
-├── logs/                 # Logs BLAST et alertes
-└── exports/              # Exports forensic JSON/CSV
+blast/ (monorepo)
+├── BlastTui/                    # 🖥  Restitution (TUI Go)
+│   ├── cmd/blast/               #   Point d'entrée + CLI cobra
+│   ├── internal/
+│   │   ├── tui/                 #   Interface Bubbletea (5 onglets)
+│   │   ├── monitor/             #   Sondes CPU/RAM/Disk/processus
+│   │   ├── network/             #   Sondes connexions réseau /proc
+│   │   ├── security/            #   Sondes YARA + règles YAML
+│   │   ├── forensic/            #   Timeline + export JSON/CSV
+│   │   ├── alerts/              #   Alertes multi-canaux
+│   │   └── agentapi/            #   Client Go → Agent IA
+│   ├── config/blast.yaml
+│   ├── rules/{yara,custom}/
+│   ├── logs/ & exports/
+│
+├── agent/                        # 🧠 Cerveau analytique (Python)
+│   ├── api/                     #   API REST FastAPI
+│   ├── llm/                     #   Abstraction LLM (OpenAI/Claude/Ollama/OpenRouter)
+│   ├── orchestrator/            #   Chef d'orchestre + routing
+│   ├── sub_agents/              #   5 agents spécialisés
+│   └── shared/models/           #   Contrats de données Pydantic
+│
+├── probes/                       # 🔬 Sondes bas niveau (C++)
+│   ├── process_monitor/
+│   ├── memory_scanner/
+│   └── syscall_hook/
+│
+├── Makefile, docker-compose.yml, scripts/dev.sh
 ```
 
 ---
@@ -101,85 +112,53 @@ BlastTui/
 ## Plan de développement par phases
 
 ### Phase 1 — Fondations (semaines 1-2)
-**Objectif :** TUI qui tourne, métriques système affichées
-
-- [x] Structure du projet et `go.mod` (module `github.com/Lemillion24/blast`)
+- [x] Structure du projet et `go.mod`
 - [x] CLI avec `cobra` (flags `--daemon`, `--config`, `scan`, `version`, `stop`)
 - [x] Modèle TUI principal Bubbletea (`AppModel`, 5 onglets)
 - [x] Styles Lipgloss (palette BLAST vert néon / rouge / orange)
-- [x] Module `monitor` : CPU, RAM, Disk, top processus (gopsutil)
-- [x] Connecter `monitor` au panneau TUI via `RefreshMsg` (rafraîchissement chaque seconde)
-- [x] Connecter `tui.Start()` dans `main.go` (le TUI se lance au démarrage)
-- [x] Tous les panneaux implémentent `tea.Model` (`Init`, `Update`, `View`)
-- [x] Types de messages typés : `StatsMsg`, `ConnectionsMsg`, `RulesLoadedMsg`, `ScanResultMsg`
+- [x] Module `monitor` : CPU, RAM, Disk, top processus
+- [x] Rafraîchissement périodique (`TickMsg` → `RefreshMsg`)
+- [x] Tous les panneaux implémentent `tea.Model`
+- [x] Messages typés : `StatsMsg`, `ConnectionsMsg`, `RulesLoadedMsg`, `ScanResultMsg`
 - [x] Protection panic sur `p.Status()` (slice vide)
 - [x] `go build ./...` + `go vet ./...` passent sans erreur
 
-**Compétences Go acquises :** `tea.Model`, channels, goroutines basics
-
----
-
 ### Phase 2 — Réseau sans capture (semaines 3-4)
-**Objectif :** Voir quel processus parle à qui, sans root
-
 - [x] Parser `/proc/net/tcp` et `/proc/net/tcp6`
-- [x] Mapper inode → PID via `/proc/[pid]/fd` (`buildInodePIDMap` + `extractInode`)
-- [x] Résolution DNS inverse (`net.LookupAddr`)
-- [x] Panneau réseau TUI avec rafraîchissement automatique
-- [x] Cache DNS avec TTL (5 minutes, `sync.RWMutex` thread-safe)
-- [x] Filtre texte libre dans le panneau réseau (`/` pour filtrer, `Esc` pour annuler)
-- [x] Corrélation réseau + règles YAML (détection comportements suspects via `ScanConnections`)
-
-**Compétences Go acquises :** parsing de fichiers, maps, net.Lookup
-
----
+- [x] Mapper inode → PID via `/proc/[pid]/fd`
+- [x] Résolution DNS inverse avec cache (TTL 5 min) et timeout 3s
+- [x] Filtre texte libre dans le panneau réseau
+- [x] Corrélation réseau + règles YAML
 
 ### Phase 3 — Sécurité YARA + règles YAML (semaines 5-7)
-**Objectif :** Détection de malware et comportements suspects
-
 - [x] Panneau sécurité TUI avec affichage règles et alertes
-- [x] Chargement des règles YAML comportementales (`LoadRulesCmd` → `RulesLoadedMsg`)
-- [x] Scan rapide des zones à risque (`QuickScanCmd` → `ScanResultMsg`)
-- [x] Scan stub comportemental (détection scripts .sh exécutables)
-- [ ] Installer `libyara-dev` et décommenter `go-yara` dans `go.mod`
-- [ ] Intégrer `go-yara` dans `internal/security` (scan réel)
-- [x] Moteur de règles YAML : parser les conditions et les évaluer (`matchBehaviorRule`)
-- [x] Corrélation réseau + process (ex: bash + connexion sortante = alerte via `ScanConnections`)
-- [x] CLI `blast scan <chemin>` fonctionnel (scan fichier ou répertoire)
+- [x] Moteur de règles YAML comportementales
+- [x] Scan rapide des zones à risque (`/tmp`, `/dev/shm`, `/var/tmp`)
+- [x] CLI `blast scan <chemin>`
+- [ ] Intégration `go-yara` (CGO, nécessite libyara-dev)
 - [ ] Kill/Suspend processus avec confirmation TUI
-- [ ] Ajouter règles YARA communautaires (Malware Bazaar)
 
-**Compétences Go acquises :** CGO, filepath.Walk, goroutines de scan
+### Phase 4 — Agent IA (semaines 8-12)
+- [x] Monorepo : Makefile, docker-compose, pyproject.toml
+- [x] API REST FastAPI + schémas Pydantic (contrats)
+- [x] Client Go `internal/agentapi/` (wiring TUI → agent)
+- [x] LLM agnostique : OpenAI, Claude, Ollama, OpenRouter
+- [x] Orchestrateur : routage, buffer événements, fallback
+- [x] 5 sub-agents : surveillance, log, malware, network, forensic
+- [ ] Analyse différentielle de l'arbre des processus
+- [ ] Détection comportementale via LLM
+- [ ] Alertes enrichies (raisonnement IA dans le TUI)
 
----
+### Phase 5 — Capture réseau + Daemon (à venir)
+- [ ] Intégrer `gopacket` + `libpcap`
+- [ ] Mode daemon avec PID file et rechargement config
+- [ ] DPI basique (HTTP, DNS, TLS)
 
-### Phase 4 — Capture réseau profonde + Daemon (semaines 8-10)
-**Objectif :** Voir le payload réseau, fonctionner en service
-
-- [ ] Intégrer `gopacket` + `libpcap` pour capture réelle
-- [ ] Dégrader gracieusement si pas de `CAP_NET_RAW`
-- [ ] DPI basique : détecter HTTP, DNS, TLS (sans déchiffrer)
-- [ ] Alertes sur trafic anormal (volume, destination blacklistée)
-- [ ] Mode daemon avec PID file et rechargement config à chaud
-- [ ] Commande `blast stop` pour arrêter le daemon
-
-**Compétences Go acquises :** syscalls, signals, CGO avancé
-
----
-
-### Phase 5 — Forensic & polish (semaines 11-12)
-**Objectif :** Export, documentation, présentation portfolio
-
-- [x] Squelette panneau forensic TUI (timeline + `ExportJSONCmd` / `ExportCSVCmd`)
-- [x] Alimenter la timeline forensic (envoi `forensic.EventMsg` depuis monitor/security/network)
-- [x] Squelette panneau logs temps réel (viewport scrollable bubbles/viewport)
-- [x] Alimenter les logs (envoi `LogLineMsg` depuis monitor, network, security, forensic)
-- [x] Alertes multi-canaux (`alerts.Manager` + notify-send + log fichier)
-- [x] Instancier `alerts.Manager` et le connecter aux modules (CPU>90%, RAM>90%, scan, réseau)
-- [ ] Rapport HTML optionnel (avec template Go)
-- [ ] Support Windows (abstraction `pkg/sysinfo`)
-- [ ] Tests unitaires (monitor, network parser, rules engine)
-- [ ] README complet + captures d'écran
+### Phase 6 — Forensic & polish (à venir)
+- [ ] Rapport HTML
+- [ ] Support Windows
+- [ ] Tests unitaires
+- [ ] Captures d'écran
 
 ---
 
@@ -194,25 +173,25 @@ BlastTui/
 | `c` | Effacer le filtre (onglet Réseau) |
 | `e` | Export JSON (onglet Forensic) |
 | `E` | Export CSV (onglet Forensic) |
-| `k` | Kill processus sélectionné (confirmation requise) |
 | `q` / `Ctrl+C` | Quitter |
 
 ---
 
 ## Dépendances clés
-```ASCII
+
+```
 +---------------------------+----------------------------------+------------------+
 |      Bibliothèque         |                 Usage            |        CGO ?     |
 +---------------------------+----------------------------------+------------------+
-| `charmbracelet/bubbletea` | Framework TUI                    | Non              |
-| `charmbracelet/lipgloss`  | Styles terminaux                 | Non              |
-| `charmbracelet/bubbles`   | Composants (viewport, list)      | Non              |
-| `spf13/cobra`             | CLI                              | Non              |
-| `shirou/gopsutil`         | Métriques système cross-platform | Non              |
-| `google/gopacket`         | Capture réseau                   | **Oui** (libpcap)|
-| `hillu/go-yara`           | Scan YARA                        | **Oui** (libyara)|
-| `gen2brain/beeep`         | Notifications bureau             | Non              |
-| `rs/zerolog`              | Logging structuré                | Non              |
-| `gocarina/gocsv`          | Export CSV                       | Non              |
+| charmbracelet/bubbletea   | Framework TUI                    | Non              |
+| charmbracelet/lipgloss    | Styles terminaux                 | Non              |
+| charmbracelet/bubbles     | Composants (viewport)            | Non              |
+| spf13/cobra               | CLI                              | Non              |
+| shirou/gopsutil           | Métriques système                | Non              |
+| gen2brain/beeep           | Notifications bureau             | Non              |
+| rs/zerolog                | Logging structuré                | Non              |
+| gocarina/gocsv            | Export CSV                       | Non              |
+| fastapi / uvicorn         | API Agent IA                     | Non              |
+| openai / anthropic / ollama| Clients LLM                     | Non              |
 +---------------------------+----------------------------------+------------------+
 ```

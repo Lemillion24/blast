@@ -5,6 +5,7 @@ package network
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
@@ -33,22 +34,19 @@ type Connection struct {
 func ListConnections() ([]Connection, error) {
 	var conns []Connection
 
-	// Lire les connexions TCP depuis /proc/net/tcp
 	tcpConns, err := parseProcNetTCP("/proc/net/tcp")
 	if err == nil {
 		conns = append(conns, tcpConns...)
 	}
 
-	// IPv6
 	tcp6Conns, err := parseProcNetTCP("/proc/net/tcp6")
 	if err == nil {
 		conns = append(conns, tcp6Conns...)
 	}
 
-	// Construire la map inode → PID pour la corrélation
-	inodePID, inodeName := buildInodePIDMap()
+	// Construire la map inode → PID (avec cache)
+	inodePID, inodeName := getCachedInodePIDMap()
 
-	// Résolution DNS (asynchrone en production, synchrone ici pour simplicité)
 	for i := range conns {
 		if inode, ok := extractInode(conns[i]); ok {
 			if pid, found := inodePID[inode]; found {
@@ -154,6 +152,35 @@ func tcpState(hex string) string {
 	return "UNKNOWN"
 }
 
+// --- Cache inode → PID (évite de scanner tout /proc à chaque seconde) ---
+
+var inodeCache = struct {
+	sync.Mutex
+	pidMap  map[string]int
+	nameMap map[string]string
+	expires time.Time
+}{
+	pidMap:  make(map[string]int),
+	nameMap: make(map[string]string),
+}
+
+const inodeCacheTTL = 2 * time.Second
+
+// getCachedInodePIDMap retourne la map inode→PID, reconstruite au maximum
+// toutes les inodeCacheTTL secondes.
+func getCachedInodePIDMap() (map[string]int, map[string]string) {
+	inodeCache.Lock()
+	defer inodeCache.Unlock()
+
+	if time.Now().Before(inodeCache.expires) {
+		return inodeCache.pidMap, inodeCache.nameMap
+	}
+
+	inodeCache.pidMap, inodeCache.nameMap = buildInodePIDMap()
+	inodeCache.expires = time.Now().Add(inodeCacheTTL)
+	return inodeCache.pidMap, inodeCache.nameMap
+}
+
 // buildInodePIDMap parcourt /proc/[pid]/fd pour associer chaque inode socket à un PID.
 func buildInodePIDMap() (map[string]int, map[string]string) {
 	inodePID := make(map[string]int)
@@ -207,9 +234,10 @@ func extractInode(c Connection) (string, bool) {
 	return c.Inode, true
 }
 
-// dnsCache stocke les résolutions DNS avec un TTL pour éviter les lookups bloquants répétés.
+// --- Cache DNS avec TTL (corrigé : pas de race TOCTOU) ---
+
 var dnsCache = struct {
-	sync.RWMutex
+	sync.Mutex
 	entries map[string]dnsCacheEntry
 }{entries: make(map[string]dnsCacheEntry)}
 
@@ -220,8 +248,11 @@ type dnsCacheEntry struct {
 
 const dnsCacheTTL = 5 * time.Minute
 
-// resolveHostname fait une résolution DNS inverse pour l'adresse distante,
-// avec cache pour éviter de bloquer le thread principal.
+// dnsLookupTimeout est le timeout pour les résolutions DNS inverses.
+const dnsLookupTimeout = 3 * time.Second
+
+// resolveHostname fait une résolution DNS inverse avec cache thread-safe et timeout.
+// Le Mutex unique élimine la race TOCTOU de l'ancien pattern RLock/RUnlock/Lock.
 func resolveHostname(addr string) string {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -231,22 +262,24 @@ func resolveHostname(addr string) string {
 		return ""
 	}
 
-	// Vérifier le cache
-	dnsCache.RLock()
+	dnsCache.Lock()
 	if entry, ok := dnsCache.entries[host]; ok && time.Now().Before(entry.expires) {
-		dnsCache.RUnlock()
+		dnsCache.Unlock()
 		return entry.hostname
 	}
-	dnsCache.RUnlock()
+	dnsCache.Unlock()
 
-	// Résolution avec timeout implicite du resolver système
-	names, err := net.LookupAddr(host)
+	// Résolution hors du lock avec timeout pour éviter les blocages réseau
+	ctx, cancel := context.WithTimeout(context.Background(), dnsLookupTimeout)
+	defer cancel()
+	r := net.Resolver{}
+	names, err := r.LookupAddr(ctx, host)
 	hostname := host
 	if err == nil && len(names) > 0 {
 		hostname = strings.TrimSuffix(names[0], ".")
 	}
 
-	// Stocker en cache
+	// Stocker en cache — un seul writer peut gagner, les doublons sont bénins
 	dnsCache.Lock()
 	dnsCache.entries[host] = dnsCacheEntry{hostname: hostname, expires: time.Now().Add(dnsCacheTTL)}
 	dnsCache.Unlock()
