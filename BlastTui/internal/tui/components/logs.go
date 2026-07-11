@@ -31,13 +31,15 @@ func (l LogsPanel) Init() tea.Cmd {
 func (l LogsPanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		vpWidth := max(1, msg.Width-4)
+		vpHeight := max(1, msg.Height-8)
 		if !l.ready {
-			l.viewport = viewport.New(msg.Width-4, msg.Height-8)
+			l.viewport = viewport.New(vpWidth, vpHeight)
 			l.viewport.SetContent("")
 			l.ready = true
 		} else {
-			l.viewport.Width = msg.Width - 4
-			l.viewport.Height = msg.Height - 8
+			l.viewport.Width = vpWidth
+			l.viewport.Height = vpHeight
 		}
 
 	case LogLineMsg:
@@ -45,7 +47,7 @@ func (l LogsPanel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(l.lines) > 1000 {
 			l.lines = l.lines[len(l.lines)-1000:]
 		}
-		if l.ready {
+		if l.ready && l.viewport.Height > 0 {
 			l.viewport.SetContent(strings.Join(l.lines, "\n"))
 			l.viewport.GotoBottom()
 		}
