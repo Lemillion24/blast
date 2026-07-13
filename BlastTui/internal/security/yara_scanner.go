@@ -86,9 +86,8 @@ func NewYaraScanner(rulesDir string, timeout time.Duration, yaraBinaryPath strin
 // NewYaraScannerFromConfig creates a YaraScanner from config.
 func NewYaraScannerFromConfig(cfg *config.YaraConfig) *YaraScanner {
 	timeout := 30 * time.Second
-	if cfg.RulesDir != "" {
-		// timeout could be configurable later
-	}
+	// timeout could be configurable later via cfg
+	_ = cfg
 	return NewYaraScanner(cfg.RulesDir, timeout, cfg.BinaryPath, cfg.AllowedScanRoots)
 }
 

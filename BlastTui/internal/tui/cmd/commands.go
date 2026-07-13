@@ -45,7 +45,7 @@ func SendStatsToAgentCmd(client *agentapi.Client, stats msg.StatsMsg) tea.Cmd {
 			return nil
 		}
 		s := msg.StatsMsg(stats)
-		client.SendSystemEvent(agentapi.SystemEvent{
+		_ = client.SendSystemEvent(agentapi.SystemEvent{
 			CPUPercent:    s.CPUPercent,
 			MemUsedBytes:  int64(s.MemUsed),
 			MemTotalBytes: int64(s.MemTotal),
@@ -79,7 +79,7 @@ func SendConnsToAgentCmd(client *agentapi.Client, conns msg.ConnectionsMsg) tea.
 				Protocol:    c.Protocol,
 			})
 		}
-		client.SendNetworkEvent(agentapi.NetworkEvent{Connections: apiConns})
+		_ = client.SendNetworkEvent(agentapi.NetworkEvent{Connections: apiConns})
 		return msg.AgentEventMsg{
 			Type:   "NETWORK",
 			Detail: fmt.Sprintf("%d connexion(s)", len(conns)),
@@ -103,7 +103,7 @@ func SendAlertsToAgentCmd(client *agentapi.Client, alerts msg.ScanResultMsg) tea
 				Source:   a.Source,
 			})
 		}
-		client.SendSecurityEvent(agentapi.SecurityEvent{Alerts: apiAlerts})
+		_ = client.SendSecurityEvent(agentapi.SecurityEvent{Alerts: apiAlerts})
 		return msg.AgentEventMsg{
 			Type:   "SECURITY",
 			Detail: fmt.Sprintf("%d alerte(s)", len(alerts)),

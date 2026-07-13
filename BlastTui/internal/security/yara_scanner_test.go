@@ -112,9 +112,9 @@ func TestYaraScanner_collectRules(t *testing.T) {
 	rule1 := filepath.Join(tmpDir, "rule1.yar")
 	rule2 := filepath.Join(tmpDir, "rule2.yara")
 	other := filepath.Join(tmpDir, "readme.txt")
-	os.WriteFile(rule1, []byte("rule test { condition: true }"), 0644)
-	os.WriteFile(rule2, []byte("rule test2 { condition: true }"), 0644)
-	os.WriteFile(other, []byte("readme"), 0644)
+	_ = os.WriteFile(rule1, []byte("rule test { condition: true }"), 0644)
+	_ = os.WriteFile(rule2, []byte("rule test2 { condition: true }"), 0644)
+	_ = os.WriteFile(other, []byte("readme"), 0644)
 
 	scanner := &YaraScanner{rulesDir: tmpDir, timeout: 30 * time.Second}
 	rules, err := scanner.collectRules()
@@ -160,10 +160,10 @@ Tags: malware, trojan
 	mockBinDir := mockYaraBinary(t, mockOutput, 1)
 
 	targetFile := filepath.Join(tmpDir, "test.exe")
-	os.WriteFile(targetFile, []byte("MZ test content"), 0644)
+	_ = os.WriteFile(targetFile, []byte("MZ test content"), 0644)
 
 	// Create a dummy rule file so collectRules doesn't fail
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
 
 	scanner := &YaraScanner{
 		rulesDir:         tmpDir,
@@ -204,11 +204,10 @@ func TestYaraScanner_ScanFile_NoMatches(t *testing.T) {
 	mockBinDir := mockYaraBinary(t, mockOutput, 1)
 
 	targetFile := filepath.Join(tmpDir, "clean.txt")
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(targetFile, []byte("clean file"), 0644)
+	_ = os.WriteFile(targetFile, []byte("clean file"), 0644)
 
 	// Create a dummy rule file so collectRules doesn't fail
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
 
 	scanner := &YaraScanner{
 		rulesDir:         tmpDir,
@@ -244,10 +243,8 @@ Tags: tag3
 	mockBinDir := mockYaraBinary(t, mockOutput, 1)
 
 	targetFile := filepath.Join(tmpDir, "target.bin")
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(targetFile, []byte("data"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
+	_ = os.WriteFile(targetFile, []byte("data"), 0644)
 
 	scanner := &YaraScanner{
 		rulesDir:         tmpDir,
@@ -285,10 +282,8 @@ func TestYaraScanner_ScanFile_DefaultSeverity(t *testing.T) {
 	mockBinDir := mockYaraBinary(t, mockOutput, 1)
 
 	targetFile := filepath.Join(tmpDir, "target.bin")
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(targetFile, []byte("MZ data"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
+	_ = os.WriteFile(targetFile, []byte("MZ data"), 0644)
 
 	scanner := &YaraScanner{
 		rulesDir:         tmpDir,
@@ -320,10 +315,8 @@ Meta: severity=ultra_critical
 	mockBinDir := mockYaraBinary(t, mockOutput, 1)
 
 	targetFile := filepath.Join(tmpDir, "target.bin")
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(targetFile, []byte("data"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
+	_ = os.WriteFile(targetFile, []byte("data"), 0644)
 
 	scanner := &YaraScanner{
 		rulesDir:         tmpDir,
@@ -356,12 +349,10 @@ Tags: malware
 	mockBinDir := mockYaraBinary(t, mockOutput, 1)
 
 	targetDir := filepath.Join(tmpDir, "targets")
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.Mkdir(targetDir, 0755)
-	file1 := filepath.Join(targetDir, "file1.exe")
-	os.WriteFile(file1, []byte("MZ file1"), 0644)
-	file2 := filepath.Join(targetDir, "file2.txt")
-	os.WriteFile(file2, []byte("text file"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
+	_ = os.Mkdir(targetDir, 0755)
+	_ = os.WriteFile(filepath.Join(targetDir, "file1.exe"), []byte("MZ file1"), 0644)
+	_ = os.WriteFile(filepath.Join(targetDir, "file2.txt"), []byte("text file"), 0644)
 
 	scanner := &YaraScanner{
 		rulesDir:         tmpDir,
@@ -403,10 +394,8 @@ func TestYaraScanner_ScanFile_NonBlocking(t *testing.T) {
 	mockYaraPath := filepath.Join(mockBinDir, "yara")
 
 	targetFile := filepath.Join(tmpDir, "target.bin")
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
-	os.WriteFile(targetFile, []byte("data"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
+	_ = os.WriteFile(targetFile, []byte("data"), 0644)
 
 	scanner := &YaraScanner{
 		rulesDir:         tmpDir,
@@ -455,13 +444,4 @@ func TestExtractSeverity(t *testing.T) {
 			}
 		})
 	}
-}
-
-func contains(s, substr string) bool {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
 }

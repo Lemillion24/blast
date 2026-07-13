@@ -128,7 +128,7 @@ func TestBreakerClient_QueueFlushOnClose(t *testing.T) {
 	})
 
 	// Ouvrir le breaker
-	client.Execute(func() error {
+	_ = client.Execute(func() error {
 		return fmt.Errorf("forced failure")
 	})
 
@@ -240,7 +240,7 @@ func TestBreakerClient_QueueOverflow_DropsSilently(t *testing.T) {
 	defer client.Close()
 
 	// Ouvrir le breaker
-	client.Execute(func() error {
+	_ = client.Execute(func() error {
 		return client.client.SendSystemEvent(SystemEvent{})
 	})
 
@@ -290,7 +290,7 @@ func TestBreakerClient_Close_DrainsQueue(t *testing.T) {
 	})
 
 	// Ouvrir le breaker
-	client.Execute(func() error {
+	_ = client.Execute(func() error {
 		return client.client.SendSystemEvent(SystemEvent{})
 	})
 
@@ -444,7 +444,7 @@ func TestBreakerClient_QueueFull_DropsSilently(t *testing.T) {
 	defer client.Close()
 
 	// Ouvrir le breaker
-	client.Execute(func() error {
+	_ = client.Execute(func() error {
 		return client.client.SendSystemEvent(SystemEvent{})
 	})
 
@@ -477,7 +477,7 @@ func TestBreakerClient_SendSystemEvent_NonBlocking(t *testing.T) {
 	defer client.Close()
 
 	// Ouvrir le breaker
-	client.Execute(func() error {
+	_ = client.Execute(func() error {
 		return client.client.SendSystemEvent(SystemEvent{})
 	})
 
@@ -528,7 +528,7 @@ func TestBreakerClient_FlushLoop_Runs(t *testing.T) {
 	defer client.Close()
 
 	// Ouvrir le breaker
-	client.Execute(func() error {
+	_ = client.Execute(func() error {
 		return client.client.SendSystemEvent(SystemEvent{})
 	})
 
@@ -538,7 +538,7 @@ func TestBreakerClient_FlushLoop_Runs(t *testing.T) {
 	}
 
 	// Forcer la transition vers closed
-	client.Execute(func() error {
+	_ = client.Execute(func() error {
 		return client.client.Health()
 	})
 
@@ -566,7 +566,7 @@ func TestBreakerClient_Execute_ReturnsBreakerError(t *testing.T) {
 
 	// Ouvrir le breaker
 	for i := 0; i < 3; i++ {
-		client.Execute(func() error {
+		_ = client.Execute(func() error {
 			return client.client.SendSystemEvent(SystemEvent{})
 		})
 	}
@@ -603,7 +603,7 @@ func TestBreakerClient_SendNetworkEvent_Queues(t *testing.T) {
 	defer client.Close()
 
 	// Ouvrir le breaker
-	client.Execute(func() error {
+	_ = client.Execute(func() error {
 		return client.client.SendSystemEvent(SystemEvent{})
 	})
 
@@ -637,7 +637,7 @@ func TestBreakerClient_SendSecurityEvent_Queues(t *testing.T) {
 	defer client.Close()
 
 	// Ouvrir le breaker
-	client.Execute(func() error {
+	_ = client.Execute(func() error {
 		return client.client.SendSystemEvent(SystemEvent{})
 	})
 

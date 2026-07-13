@@ -11,9 +11,6 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/gocarina/gocsv"
-
-	"github.com/Lemillion24/blast/internal/forensic"
-	"github.com/Lemillion24/blast/internal/tui/styles"
 )
 
 // Event représente un événement enregistré dans la timeline forensic.
@@ -30,6 +27,17 @@ type Event struct {
 
 // EventMsg est le message Bubbletea transportant un nouvel événement.
 type EventMsg Event
+
+// QueryOptions définit les options de filtrage pour les requêtes.
+type QueryOptions struct {
+	Since      *time.Time // ts >= Since
+	Until      *time.Time // ts <= Until
+	Types      []string   // filtre sur type
+	Sources    []string   // filtre sur source
+	Severities []string   // filtre sur severity
+	Limit      int        // max résultats (défaut 1000)
+	Offset     int        // pagination
+}
 
 // ExportDoneMsg notifie le TUI que l'export est terminé (contient le chemin du fichier).
 type ExportDoneMsg string
@@ -109,6 +117,18 @@ func ExportCSVCmd(events []Event) tea.Cmd {
 	}
 }
 
+// ExportSTIXCmd est la commande Bubbletea pour l'export STIX 2.1 (non-bloquant).
+func ExportSTIXCmd(events []Event) tea.Cmd {
+	return func() tea.Msg {
+		r := NewRecorder("exports")
+		path, err := r.ExportSTIX(events)
+		if err != nil {
+			return ExportDoneMsg("ERREUR: " + err.Error())
+		}
+		return ExportDoneMsg(path)
+	}
+}
+
 // ExportHTMLCmd est la commande Bubbletea pour l'export HTML interactif (non-bloquant).
 func ExportHTMLCmd(events []Event) tea.Cmd {
 	return func() tea.Msg {
@@ -119,6 +139,43 @@ func ExportHTMLCmd(events []Event) tea.Cmd {
 		}
 		return ExportDoneMsg(path)
 	}
+}
+
+// ExportSTIX écrit la timeline complète en STIX 2.1 bundle dans exports/.
+func (r *Recorder) ExportSTIX(events []Event) (string, error) {
+	if err := os.MkdirAll(r.logDir, 0o750); err != nil {
+		return "", err
+	}
+	filename := fmt.Sprintf("%s/blast_timeline_%s.stix.json",
+		r.logDir, time.Now().Format("20060102_150405"))
+
+	ctx := context.Background()
+	tmpDir := os.TempDir()
+	tmpDB := fmt.Sprintf("%s/blast_export_%d.db", tmpDir, time.Now().UnixNano())
+	store, err := NewEventStore(tmpDB)
+	if err != nil {
+		return "", fmt.Errorf("create temp store: %w", err)
+	}
+	defer store.Close()
+	defer os.Remove(tmpDB)
+
+	for _, e := range events {
+		if err := store.Insert(ctx, e); err != nil {
+			return "", fmt.Errorf("insert event: %w", err)
+		}
+	}
+
+	f, err := os.Create(filename)
+	if err != nil {
+		return "", fmt.Errorf("create stix file: %w", err)
+	}
+	defer f.Close()
+
+	if err := store.Export(ctx, f, "stix", QueryOptions{Limit: len(events)}); err != nil {
+		return "", fmt.Errorf("export stix: %w", err)
+	}
+
+	return filename, nil
 }
 
 // ExportHTML écrit la timeline complète en HTML interactif dans exports/.
@@ -134,7 +191,7 @@ func (r *Recorder) ExportHTML(events []Event) (string, error) {
 	ctx := context.Background()
 	tmpDir := os.TempDir()
 	tmpDB := fmt.Sprintf("%s/blast_export_%d.db", tmpDir, time.Now().UnixNano())
-	store, err := forensic.NewEventStore(tmpDB)
+	store, err := NewEventStore(tmpDB)
 	if err != nil {
 		return "", fmt.Errorf("create temp store: %w", err)
 	}
@@ -155,58 +212,9 @@ func (r *Recorder) ExportHTML(events []Event) (string, error) {
 	}
 	defer f.Close()
 
-	if err := store.ExportHTML(ctx, f, forensic.QueryOptions{Limit: len(events)}); err != nil {
+	if err := store.ExportHTML(ctx, f, QueryOptions{Limit: len(events)}); err != nil {
 		return "", fmt.Errorf("export html: %w", err)
 	}
 
 	return filename, nil
-}
-
-// ExportSTIX écrit la timeline complète en STIX 2.1 bundle dans exports/.
-func (r *Recorder) ExportSTIX(events []Event) (string, error) {
-	if err := os.MkdirAll(r.logDir, 0o750); err != nil {
-		return "", err
-	}
-	filename := fmt.Sprintf("%s/blast_timeline_%s.stix.json",
-		r.logDir, time.Now().Format("20060102_150405"))
-
-	ctx := context.Background()
-	tmpDir := os.TempDir()
-	tmpDB := fmt.Sprintf("%s/blast_export_%d.db", tmpDir, time.Now().UnixNano())
-	store, err := forensic.NewEventStore(tmpDB)
-	if err != nil {
-		return "", fmt.Errorf("create temp store: %w", err)
-	}
-	defer store.Close()
-	defer os.Remove(tmpDB)
-
-	for _, e := range events {
-		if err := store.Insert(ctx, e); err != nil {
-			return "", fmt.Errorf("insert event: %w", err)
-		}
-	}
-
-	f, err := os.Create(filename)
-	if err != nil {
-		return "", fmt.Errorf("create stix file: %w", err)
-	}
-	defer f.Close()
-
-	if err := store.Export(ctx, f, "stix", forensic.QueryOptions{Limit: len(events)}); err != nil {
-		return "", fmt.Errorf("export stix: %w", err)
-	}
-
-	return filename, nil
-}
-
-// ExportSTIXCmd est la commande Bubbletea pour l'export STIX 2.1 (non-bloquant).
-func ExportSTIXCmd(events []Event) tea.Cmd {
-	return func() tea.Msg {
-		r := NewRecorder("exports")
-		path, err := r.ExportSTIX(events)
-		if err != nil {
-			return ExportDoneMsg("ERREUR: " + err.Error())
-		}
-		return ExportDoneMsg(path)
-	}
 }
