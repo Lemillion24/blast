@@ -10,17 +10,18 @@ import (
 // MessageRouter est le SEUL point de couplage entre AppModel et les panels.
 // Il connaît la mapping MessageType → Panel cible.
 type MessageRouter struct {
-	panels map[msg.MessageType]panels.PanelModel
+	panels *map[msg.MessageType]panels.PanelModel
 }
 
 // NewMessageRouter crée le router avec la registry des panels.
-func NewMessageRouter(panels map[msg.MessageType]panels.PanelModel) *MessageRouter {
+func NewMessageRouter(panels *map[msg.MessageType]panels.PanelModel) *MessageRouter {
 	return &MessageRouter{panels: panels}
 }
 
 // Route dispatch un message vers le bon panel.
 // Retourne (modèle mis à jour, commande) ou (nil, nil) si message non routé.
 func (r *MessageRouter) Route(m panels.PanelModel, teaMsg tea.Msg) (tea.Model, tea.Cmd) {
+	panels := *r.panels
 	// 1. Messages globaux (tous les panels)
 	if r.isGlobal(teaMsg) {
 		return r.broadcastAll(m, teaMsg)
@@ -28,7 +29,7 @@ func (r *MessageRouter) Route(m panels.PanelModel, teaMsg tea.Msg) (tea.Model, t
 
 	// 2. Messages typés → panel spécifique
 	if targetType := r.messageTarget(teaMsg); targetType != msg.MsgTypeUnknown {
-		if panel, ok := r.panels[targetType]; ok {
+		if panel, ok := panels[targetType]; ok {
 			return panel.Update(teaMsg)
 		}
 	}
@@ -71,8 +72,9 @@ func (r *MessageRouter) isGlobal(teaMsg tea.Msg) bool {
 }
 
 func (r *MessageRouter) broadcastAll(m panels.PanelModel, teaMsg tea.Msg) (tea.Model, tea.Cmd) {
+	panels := *r.panels
 	var cmds []tea.Cmd
-	for _, p := range r.panels {
+	for _, p := range panels {
 		_, cmd := p.Update(teaMsg)
 		cmds = append(cmds, cmd)
 	}

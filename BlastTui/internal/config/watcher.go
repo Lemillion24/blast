@@ -18,7 +18,42 @@ type Config struct {
 		RefreshInterval time.Duration `yaml:"refresh_interval"`
 	} `yaml:"app"`
 
+	Monitor struct {
+		TopProcesses int    `yaml:"top_processes"`
+		DiskPath     string `yaml:"disk_path"`
+	} `yaml:"monitor"`
+
+	Network struct {
+		CaptureInterface string        `yaml:"capture_interface"`
+		ResolveDNS       bool          `yaml:"resolve_dns"`
+		DNSCacheTTL      time.Duration `yaml:"dns_cache_ttl"`
+	} `yaml:"network"`
+
+	Security struct {
+		RulesDir        string   `yaml:"rules_dir"`
+		ScanOnStart     bool     `yaml:"scan_on_start"`
+		QuickScanTargets []string `yaml:"quick_scan_targets"`
+	} `yaml:"security"`
+
 	Yara YaraConfig `yaml:"yara"`
+
+	Forensic struct {
+		ExportDir  string `yaml:"export_dir"`
+		MaxEvents  int    `yaml:"max_events"`
+	} `yaml:"forensic"`
+
+	Alerts struct {
+		NotifySend       bool   `yaml:"notify_send"`
+		LogFile          string `yaml:"log_file"`
+		MinLevelNotify   string `yaml:"min_level_notify"`
+	} `yaml:"alerts"`
+}
+
+// AlertsConfig holds alerts configuration
+type AlertsConfig struct {
+	NotifySend     bool   `yaml:"notify_send"`
+	LogFile        string `yaml:"log_file"`
+	MinLevelNotify string `yaml:"min_level_notify"`
 }
 
 // YaraConfig représente la configuration YARA

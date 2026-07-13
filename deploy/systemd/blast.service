@@ -1,0 +1,42 @@
+[Unit]
+Description=BLAST Security Monitoring Daemon
+Documentation=https://github.com/Lemillion24/blast
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/blast start --daemon
+PIDFile=/var/run/blast.pid
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=SIGTERM
+TimeoutStopSec=30
+KillMode=mixed
+KillSignal=SIGTERM
+SendSIGKILL=yes
+
+# Security hardening
+User=blast
+Group=blast
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/log/blast /var/lib/blast /etc/blast
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_RESOURCE CAP_NET_ADMIN
+AmbientCapabilities=CAP_DAC_READ_SEARCH CAP_SYS_RESOURCE CAP_NET_ADMIN
+
+# Resource limits
+LimitNOFILE=65536
+LimitNPROC=4096
+MemoryLimit=512M
+CPUQuota=200%
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=blast
+
+[Install]
+WantedBy=multi-user.target

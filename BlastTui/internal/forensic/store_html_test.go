@@ -80,7 +80,7 @@ func TestExportHTML(t *testing.T) {
 	}
 
 	// Vérifier que les 3 événements sont présents dans le JSON injecté
-	if !strings.Contains(html, `"type":"ALERT"`) && !strings.Contains(html, `"type":"ALERT"`) {
+	if !strings.Contains(html, `"type":"ALERT"`) {
 		t.Error("Missing ALERT event in JSON")
 	}
 

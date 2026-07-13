@@ -315,7 +315,7 @@ func TestExportCSV(t *testing.T) {
 }
 
 // TestExportSTIX exporte au format STIX 2.1.
-func TestExportSTIX(t *testing.T) {
+func TestExportSTIX_v2(t *testing.T) {
 	tmpDir := t.TempDir()
 	store, err := NewEventStore(tmpDir + "/test.db")
 	if err != nil {

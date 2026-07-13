@@ -20,7 +20,7 @@ type PanelBase struct {
 	height int
 }
 
-func (p PanelBase) SetSize(width, height int) {
+func (p *PanelBase) SetSize(width, height int) {
 	p.width = width
 	p.height = height
 }

@@ -84,15 +84,15 @@ func NewAppModel(deps Dependencies) *AppModel {
 
 	// Registry des panels par type de message
 	panelRegistry := map[msg.MessageType]panels.PanelModel{
-		msg.MsgTypeMonitor:  monitorPanel,
-		msg.MsgTypeNetwork:  networkPanel,
-		msg.MsgTypeSecurity: securityPanel,
-		msg.MsgTypeForensic: forensicPanel,
-		msg.MsgTypeLogs:     logsPanel,
-		msg.MsgTypeAgent:    agentPanel,
+		msg.MsgTypeMonitor:  &monitorPanel,
+		msg.MsgTypeNetwork:  &networkPanel,
+		msg.MsgTypeSecurity: &securityPanel,
+		msg.MsgTypeForensic: &forensicPanel,
+		msg.MsgTypeLogs:     &logsPanel,
+		msg.MsgTypeAgent:    &agentPanel,
 	}
 
-	rtr := router.NewMessageRouter(panelRegistry)
+	rtr := router.NewMessageRouter(&panelRegistry)
 
 	// Intervalle de rafraîchissement par défaut (1s)
 	refreshInterval := time.Second
@@ -113,7 +113,7 @@ func NewAppModel(deps Dependencies) *AppModel {
 		config:          deps.Config,
 		configPath:      deps.ConfigPath,
 		refreshInterval: refreshInterval,
-		logger:          zerolog.New(os.Stdout).With().Timestamp().Logger(),
+		logger:          zerolog.New(os.Stderr).With().Timestamp().Logger(),
 	}
 
 	// Démarrer le watcher de config si chemin fourni
@@ -164,7 +164,7 @@ func (m *AppModel) Update(teaMsg tea.Msg) (tea.Model, tea.Cmd) {
 			switch teaMsg.String() {
 			case "q", "ctrl+c":
 				if m.configStop != nil {
-					m.configStop()
+					_ = m.configStop()
 				}
 				return m, tea.Quit
 			case "esc":
@@ -185,13 +185,13 @@ func (m *AppModel) Update(teaMsg tea.Msg) (tea.Model, tea.Cmd) {
 		switch teaMsg.String() {
 		case "q", "ctrl+c":
 			if m.configStop != nil {
-				m.configStop()
+				_ = m.configStop()
 			}
 			return m, tea.Quit
 		case "tab":
-			m.activeTab = (m.activeTab + 1) % 6
+			m.nextTab()
 		case "shift+tab":
-			m.activeTab = (m.activeTab - 1 + 6) % 6
+			m.prevTab()
 		case "1":
 			m.activeTab = msg.MsgTypeMonitor
 		case "2":
@@ -202,12 +202,18 @@ func (m *AppModel) Update(teaMsg tea.Msg) (tea.Model, tea.Cmd) {
 			m.activeTab = msg.MsgTypeForensic
 		case "5":
 			m.activeTab = msg.MsgTypeLogs
+		case "6":
+			m.activeTab = msg.MsgTypeAgent
 		case "l", "L":
 			m.showAgentModal = true
-			m.agentPanel.Update(tea.WindowSizeMsg{
+			u, _ := m.agentPanel.Update(tea.WindowSizeMsg{
 				Width:  m.modalContentWidth(),
 				Height: m.modalContentHeight(),
 			})
+			if ap, ok := u.(panels.AgentPanel); ok {
+				m.agentPanel = &ap
+				m.panels[msg.MsgTypeAgent] = m.agentPanel
+			}
 			cmds = append(cmds, m.agentHealthCheckCmd())
 		default:
 			// Touches non-navigation : propager au panneau actif
@@ -337,23 +343,53 @@ func (m *AppModel) setActivePanel(p panels.PanelModel) {
 }
 
 func (m *AppModel) monitorPanel() *panels.MonitorPanel {
-	return m.panels[msg.MsgTypeMonitor].(*panels.MonitorPanel)
+	if p, ok := m.panels[msg.MsgTypeMonitor].(*panels.MonitorPanel); ok {
+		return p
+	}
+	if p, ok := m.panels[msg.MsgTypeMonitor].(panels.MonitorPanel); ok {
+		return &p
+	}
+	return nil
 }
 
 func (m *AppModel) networkPanel() *panels.NetworkPanel {
-	return m.panels[msg.MsgTypeNetwork].(*panels.NetworkPanel)
+	if p, ok := m.panels[msg.MsgTypeNetwork].(*panels.NetworkPanel); ok {
+		return p
+	}
+	if p, ok := m.panels[msg.MsgTypeNetwork].(panels.NetworkPanel); ok {
+		return &p
+	}
+	return nil
 }
 
 func (m *AppModel) securityPanel() *panels.SecurityPanel {
-	return m.panels[msg.MsgTypeSecurity].(*panels.SecurityPanel)
+	if p, ok := m.panels[msg.MsgTypeSecurity].(*panels.SecurityPanel); ok {
+		return p
+	}
+	if p, ok := m.panels[msg.MsgTypeSecurity].(panels.SecurityPanel); ok {
+		return &p
+	}
+	return nil
 }
 
 func (m *AppModel) forensicPanel() *panels.ForensicPanel {
-	return m.panels[msg.MsgTypeForensic].(*panels.ForensicPanel)
+	if p, ok := m.panels[msg.MsgTypeForensic].(*panels.ForensicPanel); ok {
+		return p
+	}
+	if p, ok := m.panels[msg.MsgTypeForensic].(panels.ForensicPanel); ok {
+		return &p
+	}
+	return nil
 }
 
 func (m *AppModel) logsPanel() *panels.LogsPanel {
-	return m.panels[msg.MsgTypeLogs].(*panels.LogsPanel)
+	if p, ok := m.panels[msg.MsgTypeLogs].(*panels.LogsPanel); ok {
+		return p
+	}
+	if p, ok := m.panels[msg.MsgTypeLogs].(panels.LogsPanel); ok {
+		return &p
+	}
+	return nil
 }
 
 func (m *AppModel) updateActivePanel(teaMsg tea.Msg) []tea.Cmd {
@@ -365,7 +401,10 @@ func (m *AppModel) updateActivePanel(teaMsg tea.Msg) []tea.Cmd {
 			}
 		}()
 		updated, cmd := m.activePanel().Update(teaMsg)
-		m.setActivePanel(updated.(panels.PanelModel))
+		// Store as pointer to maintain consistency
+		if pm, ok := updated.(panels.PanelModel); ok {
+			m.setActivePanel(pm)
+		}
 		cmds = append(cmds, cmd)
 	}()
 	return cmds
@@ -373,39 +412,65 @@ func (m *AppModel) updateActivePanel(teaMsg tea.Msg) []tea.Cmd {
 
 func (m *AppModel) updateAllPanels(teaMsg tea.Msg) []tea.Cmd {
 	var cmds []tea.Cmd
-	for _, p := range m.panels {
-		func(p panels.PanelModel) {
+	for tab, p := range m.panels {
+		func(tab msg.MessageType, p panels.PanelModel) {
 			defer func() {
 				if r := recover(); r != nil {
 					m.logger.Error().Interface("panic", r).Msg("Panic recovered in panel update")
 				}
 			}()
-			_, cmd := p.Update(teaMsg)
+			updated, cmd := p.Update(teaMsg)
+			if pm, ok := updated.(panels.PanelModel); ok {
+				m.panels[tab] = pm
+				// Sync agentPanel field if this is the agent panel
+				if tab == msg.MsgTypeAgent {
+					if ap, ok := pm.(*panels.AgentPanel); ok {
+						m.agentPanel = ap
+					} else if ap, ok := pm.(panels.AgentPanel); ok {
+						m.agentPanel = &ap
+					}
+				}
+			}
 			cmds = append(cmds, cmd)
-		}(p)
+		}(tab, p)
 	}
 	return cmds
 }
 
 func (m *AppModel) broadcastToAll(teaMsg tea.Msg) []tea.Cmd {
 	var cmds []tea.Cmd
-	for _, p := range m.panels {
-		func(p panels.PanelModel) {
+	for tab, p := range m.panels {
+		func(tab msg.MessageType, p panels.PanelModel) {
 			defer func() {
 				if r := recover(); r != nil {
 					m.logger.Error().Interface("panic", r).Msg("Panic recovered in broadcast")
 				}
 			}()
-			_, cmd := p.Update(teaMsg)
+			updated, cmd := p.Update(teaMsg)
+			if pm, ok := updated.(panels.PanelModel); ok {
+				m.panels[tab] = pm
+				// Sync agentPanel field if this is the agent panel
+				if tab == msg.MsgTypeAgent {
+					if ap, ok := pm.(*panels.AgentPanel); ok {
+						m.agentPanel = ap
+					} else if ap, ok := pm.(panels.AgentPanel); ok {
+						m.agentPanel = &ap
+					}
+				}
+			}
 			cmds = append(cmds, cmd)
-		}(p)
+		}(tab, p)
 	}
 	return cmds
 }
 
 func (m *AppModel) updateAgentPanel(teaMsg tea.Msg) []tea.Cmd {
 	u, c := m.agentPanel.Update(teaMsg)
-	m.agentPanel = u.(*panels.AgentPanel)
+	if ap, ok := u.(panels.AgentPanel); ok {
+		m.agentPanel = &ap
+		// Also update the map to keep it in sync
+		m.panels[msg.MsgTypeAgent] = m.agentPanel
+	}
 	return []tea.Cmd{c}
 }
 
@@ -413,39 +478,6 @@ func (m *AppModel) feedLog(line msg.LogLineMsg) []tea.Cmd {
 	u, c := m.logsPanel().Update(line)
 	m.panels[msg.MsgTypeLogs] = u.(panels.PanelModel)
 	return []tea.Cmd{c}
-}
-
-// raiseAlert envoie une alerte sur tous les canaux : alertManager, forensic, log.
-func (m *AppModel) raiseAlert(level alerts.Level, title, message, eventType, source string) []tea.Cmd {
-	var cmds []tea.Cmd
-
-	if m.alertManager != nil {
-		m.alertManager.Send(level, title, message)
-	}
-
-	event := msg.EventMsg{
-		Timestamp: time.Now(),
-		Type:      eventType,
-		Source:    source,
-		Detail:    fmt.Sprintf("[%s] %s", title, message),
-		Severity:  level.String(),
-	}
-	u, c := m.forensicPanel().Update(event)
-	m.panels[msg.MsgTypeForensic] = u.(panels.PanelModel)
-	cmds = append(cmds, c)
-
-	return cmds
-}
-
-// raiseAlertWithCooldown est identique à raiseAlert mais ignore l'alerte
-// si une alerte avec la même clé a été levée il y a moins de alertCooldown.
-func (m *AppModel) raiseAlertWithCooldown(key string, level alerts.Level, title, message, eventType, source string) []tea.Cmd {
-	now := time.Now()
-	if last, ok := m.lastAlertTime[key]; ok && now.Sub(last) < 30*time.Second {
-		return nil // cooldown actif, on ignore
-	}
-	m.lastAlertTime[key] = now
-	return m.raiseAlert(level, title, message, eventType, source)
 }
 
 // cleanupAlertCooldown purge les entrées expirées de lastAlertTime pour éviter la fuite mémoire.
@@ -536,10 +568,14 @@ func (m *AppModel) renderAgentModal() string {
 		modalH = m.height
 	}
 
-	m.agentPanel.Update(tea.WindowSizeMsg{
+	u, _ := m.agentPanel.Update(tea.WindowSizeMsg{
 		Width:  m.modalContentWidth(),
 		Height: m.modalContentHeight(),
 	})
+	if ap, ok := u.(panels.AgentPanel); ok {
+		m.agentPanel = &ap
+		m.panels[msg.MsgTypeAgent] = m.agentPanel
+	}
 
 	title := styles.PanelTitle.Render(" Agent IA ")
 	body := m.agentPanel.View()
@@ -568,16 +604,16 @@ func (m *AppModel) renderAgentModal() string {
 
 func (m *AppModel) renderTabs() string {
 	var tabs []string
-	tabNames := []string{
-		"  Monitoring ",
-		"  Réseau    ",
-		"  Sécurité  ",
-		"  Forensic  ",
-		"  Logs      ",
-		"  Agent     ",
+	tabNames := map[msg.MessageType]string{
+		msg.MsgTypeMonitor:  "  Monitoring ",
+		msg.MsgTypeNetwork:  "  Réseau    ",
+		msg.MsgTypeSecurity: "  Sécurité  ",
+		msg.MsgTypeForensic: "  Forensic  ",
+		msg.MsgTypeLogs:     "  Logs      ",
+		msg.MsgTypeAgent:    "  Agent     ",
 	}
-	for i, name := range tabNames {
-		tab := msg.MessageType(i)
+	for _, tab := range tabOrder {
+		name := tabNames[tab]
 		if tab == m.activeTab {
 			tabs = append(tabs, styles.PanelTitle.Render(name))
 		} else {
@@ -588,12 +624,15 @@ func (m *AppModel) renderTabs() string {
 }
 
 func (m *AppModel) renderActivePanel() string {
-	return m.activePanel().View()
+	if p := m.activePanel(); p != nil {
+		return p.View()
+	}
+	return "  Panel not initialized"
 }
 
 func (m *AppModel) renderStatusBar() string {
 	left := " BLAST v0.1.0 "
-	right := " [Tab] Changer | [l] Agent | [q] Quitter "
+	right := " [Tab] Changer | 1-6 Panneaux | [l] Agent | [q] Quitter "
 
 	if m.alertCount > 0 {
 		left += styles.BadgeDanger.Render(
@@ -609,4 +648,34 @@ func (m *AppModel) renderStatusBar() string {
 	return styles.StatusBar.Width(m.width).Render(
 		left + lipgloss.NewStyle().Width(gap).Render("") + right,
 	)
+}
+
+// Liste des onglets valides dans l'ordre
+var tabOrder = []msg.MessageType{
+	msg.MsgTypeMonitor,
+	msg.MsgTypeNetwork,
+	msg.MsgTypeSecurity,
+	msg.MsgTypeForensic,
+	msg.MsgTypeLogs,
+	msg.MsgTypeAgent,
+}
+
+func (m *AppModel) nextTab() {
+	for i, t := range tabOrder {
+		if t == m.activeTab {
+			m.activeTab = tabOrder[(i+1)%len(tabOrder)]
+			return
+		}
+	}
+	m.activeTab = tabOrder[0]
+}
+
+func (m *AppModel) prevTab() {
+	for i, t := range tabOrder {
+		if t == m.activeTab {
+			m.activeTab = tabOrder[(i-1+len(tabOrder))%len(tabOrder)]
+			return
+		}
+	}
+	m.activeTab = tabOrder[0]
 }

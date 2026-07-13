@@ -541,20 +541,6 @@ func (m *AppModel) agentHealthCheckCmd() tea.Cmd {
 	}
 }
 
-// agentFetchAlertsCmd récupère les alertes enrichies depuis l'agent.
-func (m *AppModel) agentFetchAlertsCmd() tea.Cmd {
-	return func() tea.Msg {
-		if m.agentClient == nil {
-			return components.AgentAlertsMsg{}
-		}
-		alerts, err := m.agentClient.GetAlerts(10)
-		if err != nil {
-			return components.AgentAlertsMsg{}
-		}
-		return components.AgentAlertsMsg(alerts)
-	}
-}
-
 // agentQueryCmd envoie une question au LLM et retourne le résultat.
 func (m *AppModel) agentQueryCmd(instruction string) tea.Cmd {
 	if m.agentClient == nil {

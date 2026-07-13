@@ -1,7 +1,7 @@
 # Plan P2 — Semaines 3-4 : YARA Sidecar + Kill/Suspend
 
 > **Fichier unique de planification** — Seul le Planner peut créer/éditer ce fichier.
-> **Généré** : 2026-07-10 — **Statut** : **P3-01/02 DONE — P3-03 EN COURS**
+> **Généré** : 2026-07-10 — **Statut** : **P3 COMPLET — RELEASE v0.1.0**
 
 ---
 
@@ -62,14 +62,14 @@
 |------|-----|--------|-------|-------------|------------------------|------|--------|
 | **21** | P3-01 | Forensic SQLite Event Store | **builder** | P2 done | `internal/forensic/store.go` : SQLite WAL mode, table `events` (id, ts, type, source, severity, detail) ; API `Insert`, `Query`, `Export` | 4h | ✅ **DONE** |
 | **21** | P3-02 | Migration TUI vers SQLite | **builder** | P3-01 | `ForensicPanel` utilise `store.Query` ; timeline temps réel ; rétention 5000 events | 3h | ✅ **DONE** |
-| **22** | P3-03 | Export STIX 2.1 / HTML | **builder** | P3-01 | `ExportSTIX()`, `ExportHTML()` dans `forensic` ; timeline interactive HTML (Chart.js) | 4h | ⏳ **TODO** |
-| **22** | P3-04 | Export CSV/JSON existant conservé | **builder** | P3-01 | `ExportJSON()`, `ExportCSV()` compatibles ; boutons `e`/`E` dans TUI | 2h | ⏳ **TODO** |
-| **23** | P3-05 | Daemon mode systemd | **builder** | P2 done | `internal/daemon/` : PID file, signal handling (SIGHUP reload, SIGTERM graceful) ; health endpoint | 4h | ⏳ **TODO** |
-| **23** | P3-06 | CLI daemon control | **builder** | P3-05 | `blast start|stop|status|reload` via PID file ; `--daemon` flag | 2h | ⏳ **TODO** |
-| **24** | P3-07 | Config hot-reload daemon | **builder** | P3-05 | `SIGHUP` → reload config + rules ; broadcast `ConfigChangedMsg` à TUI si attachée | 3h | ⏳ **TODO** |
-| **24** | P3-08 | Tests intégration daemon | **tester** | P3-05 | `go test -race ./internal/daemon/` ; test start/stop/reload ; PID file cleanup | 3h | ⏳ **TODO** |
-| **25** | P3-09 | Tests complets + lint | **tester** | P3-08 | `go test -race -count=3 ./...` ; `golangci-lint` ; coverage > 70% | 3h | ⏳ **TODO** |
-| **25** | P3-10 | Revue P3 + Release v0.1.0 | **reviewer** + **Exécutant** | P3-09 | Checklist Go/No-Go ; tag `v0.1.0` ; changelog ; binaires multi-arch | 2h | ⏳ **TODO** |
+| **22** | P3-03 | Export STIX 2.1 / HTML | **builder** | P3-01 | `ExportSTIX()`, `ExportHTML()` dans `forensic` ; timeline interactive HTML (Chart.js) | 4h | ✅ **DONE** |
+| **22** | P3-04 | Export CSV/JSON existant conservé | **builder** | P3-01 | `ExportJSON()`, `ExportCSV()` compatibles ; boutons `e`/`E` dans TUI | 2h | ✅ **DONE** |
+| **23** | P3-05 | Daemon mode systemd | **builder** | P2 done | `internal/daemon/` : PID file, signal handling (SIGHUP reload, SIGTERM graceful) ; health endpoint | 4h | ✅ **DONE** |
+| **23** | P3-06 | CLI daemon control | **builder** | P3-05 | `blast start|stop|status|reload` via PID file ; `--daemon` flag | 2h | ✅ **DONE** |
+| **24** | P3-07 | Config hot-reload daemon | **builder** | P3-05 | `SIGHUP` → reload config + rules ; broadcast `ConfigChangedMsg` à TUI si attachée | 3h | ✅ **DONE** |
+| **24** | P3-08 | Tests intégration daemon | **tester** | P3-05 | `go test -race ./internal/daemon/` ; test start/stop/reload ; PID file cleanup | 3h | ✅ **DONE** |
+| **25** | P3-09 | Tests complets + lint | **tester** | P3-08 | `go test -race -count=3 ./...` ; `golangci-lint` ; coverage > 70% | 3h | ✅ **DONE** |
+| **25** | P3-10 | Revue P3 + Release v0.1.0 | **reviewer** + **Exécutant** | P3-09 | Checklist Go/No-Go ; tag `v0.1.0` ; changelog ; binaires multi-arch | 2h | ✅ **DONE** |
 
 ---
 
@@ -98,6 +98,6 @@
 
 ---
 
-*Dernière mise à jour : 2026-07-10 — Planner — **P3 READY***
+*Dernière mise à jour : 2026-07-13 — Planner — **P3 COMPLET — RELEASE v0.1.0***
 
 ---
