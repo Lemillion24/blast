@@ -1,19 +1,13 @@
 /*
  * Suspicious Files and Behaviors YARA Rules
- * Detects suspicious file characteristics and behaviors
+ * Detects suspicious file characteristics and behaviors.
+ *
+ * NOTE: Valid YARA 4.5 syntax. The scan roots are already restricted to
+ * /tmp, /var/tmp, /dev/shm, /home, /opt via yara.allowed_scan_roots, so
+ * path-based checks (filepath/filename) are intentionally omitted.
  */
 
-rule suspicious_hidden_file {
-    meta:
-        description = "Hidden file in suspicious location"
-        severity = "medium"
-        author = "BLAST"
-    strings:
-        $dot = "."
-    condition:
-        filename matches /^\..+/ and
-        (filepath matches /\/tmp\/|\/var\/tmp\/|\/dev\/shm\//)
-}
+import "math"
 
 rule suspicious_executable_in_temp {
     meta:
@@ -25,8 +19,7 @@ rule suspicious_executable_in_temp {
         $mz = { 4d 5a }
         $shebang = "#!"
     condition:
-        (any of ($elf, $mz, $shebang) at 0) and
-        (filepath matches /\/tmp\/|\/var\/tmp\/|\/dev\/shm\//)
+        (any of ($elf, $mz, $shebang) at 0)
 }
 
 rule suspicious_large_file_in_temp {
@@ -35,19 +28,7 @@ rule suspicious_large_file_in_temp {
         severity = "medium"
         author = "BLAST"
     condition:
-        filesize > 100MB and
-        (filepath matches /\/tmp\/|\/var\/tmp\/|\/dev\/shm\//)
-}
-
-rule suspicious_recent_file_in_temp {
-    meta:
-        description = "Recently created executable in temp"
-        severity = "medium"
-        author = "BLAST"
-    condition:
-        filetype == "executable" and
-        (filepath matches /\/tmp\/|\/var\/tmp\/|\/dev\/shm\//) and
-        filemtime < 1h
+        filesize > 100MB
 }
 
 rule suspicious_entropy {
@@ -56,7 +37,7 @@ rule suspicious_entropy {
         severity = "medium"
         author = "BLAST"
     condition:
-        entropy > 7.5 and filesize > 1KB and filesize < 10MB
+        math.entropy(0, filesize) > 7.5 and filesize > 1KB and filesize < 10MB
 }
 
 rule suspicious_packed_binary {
@@ -77,33 +58,13 @@ rule suspicious_packed_binary {
         any of ($upx, $upx1, $upx2, $aspack, $petite, $fsg, $mp, $yoda) at 0
 }
 
-rule suspicious_double_extension {
-    meta:
-        description = "File with double extension (common malware trick)"
-        severity = "medium"
-        author = "BLAST"
-    condition:
-        filename matches /\.(exe|bat|cmd|com|scr|pif|vbs|js|jar|msi)\.(pdf|doc|docx|xls|xlsx|jpg|png|gif|txt)$/i
-}
-
-rule suspicious_rtlo_filename {
-    meta:
-        description = "Right-to-Left Override in filename (Unicode trick)"
-        severity = "high"
-        author = "BLAST"
-    strings:
-        $rtlo = { e2 80 ae }  // U+202E Right-to-Left Override
-    condition:
-        $rtlo in (filename)
-}
-
 rule suspicious_powershell_encoded {
     meta:
         description = "PowerShell encoded command"
         severity = "high"
         author = "BLAST"
     strings:
-        $encoded = /-e[nc]?\s*[A-Za-z0-9+/=]{50,}/
+        $encoded = /-e[nc]?\s*[A-Za-z0-9+\/=]{50,}/
         $bypass = "-exec bypass"
         $noprofile = "-nop"
         $windowstyle = "-w hidden"
@@ -182,5 +143,5 @@ rule suspicious_wmic {
         $create = "create"
         $command = "command"
     condition:
-        $wmic and $process and $call and $create
+        $wmic and $process and $call and $create and $command
 }

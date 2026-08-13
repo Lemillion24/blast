@@ -47,7 +47,7 @@ rule webshell_php_c99 {
         $login = "login"
         $pass = "pass"
     condition:
-        all of ($c99, $login, $pass)
+        all of ($c99, $c99_v, $login, $pass)
 }
 
 rule webshell_php_r57 {
@@ -94,7 +94,7 @@ rule webshell_jsp_generic {
         $request = "request.getParameter"
         $session = "session.getAttribute"
     condition:
-        $runtime and $exec and any of ($inputstream, $buffered) and any of ($request, $session)
+        $runtime and $exec and $process and any of ($inputstream, $buffered) and any of ($request, $session)
 }
 
 rule webshell_perl_generic {

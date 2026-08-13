@@ -308,7 +308,7 @@ var scanCmd = &cobra.Command{
 		if info.IsDir() {
 			var depth int
 			err = filepath.Walk(target, func(path string, fi os.FileInfo, err error) error {
-				if err != nil || fi.IsDir() {
+				if err != nil || fi.IsDir() || !fi.Mode().IsRegular() {
 					return nil
 				}
 				depth++

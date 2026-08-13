@@ -500,7 +500,7 @@ func (d *Daemon) scanTargets(ctx context.Context, targets []string) {
 			if ctx.Err() != nil || fileCount >= 10000 {
 				return filepath.SkipAll
 			}
-			if walkErr != nil || info == nil || info.IsDir() {
+			if walkErr != nil || info == nil || info.IsDir() || !info.Mode().IsRegular() {
 				return nil
 			}
 			fileCount++
