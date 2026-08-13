@@ -5,6 +5,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/Lemillion24/blast/internal/consent"
 	"github.com/Lemillion24/blast/internal/correlation"
 	"github.com/Lemillion24/blast/internal/forensic"
 	"github.com/Lemillion24/blast/internal/monitor"
@@ -29,6 +30,21 @@ func (m *AppModel) Update(teaMsg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 
 	switch teaMsg := teaMsg.(type) {
 	case tea.KeyMsg:
+		if m.consentPending {
+			switch teaMsg.String() {
+			case "enter":
+				if m.consentFile != "" {
+					if err := consent.MarkAccepted(m.consentFile); err != nil {
+						m.logger.Error().Err(err).Msg("consentement non persisté")
+					}
+				}
+				m.consentPending = false
+			case "q", "ctrl+c", "esc":
+				return m, tea.Quit
+			}
+			return m, tea.Batch(cmds...)
+		}
+
 		if m.showAgentModal {
 			switch teaMsg.String() {
 			case "q", "ctrl+c":

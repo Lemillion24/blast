@@ -2,9 +2,11 @@ package app
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/Lemillion24/blast/internal/consent"
 	"github.com/Lemillion24/blast/internal/tui/msg"
 	"github.com/Lemillion24/blast/internal/tui/styles"
 )
@@ -13,6 +15,10 @@ import (
 func (m *AppModel) View() string {
 	if !m.ready {
 		return "\n  Initialisation de BLAST..."
+	}
+
+	if m.consentPending {
+		return m.renderConsentScreen()
 	}
 
 	if m.showAgentModal {
@@ -96,6 +102,21 @@ func (m *AppModel) renderAgentModal() string {
 		lipgloss.Center, lipgloss.Center,
 		modal,
 	)
+}
+
+func (m *AppModel) renderConsentScreen() string {
+	box := lipgloss.NewStyle().
+		Width(m.width).
+		Height(m.height).
+		Border(lipgloss.RoundedBorder()).
+		Padding(1, 2)
+
+	title := styles.PanelTitle.Render(" Consentement — collecte de télémétrie ")
+	body := styles.TextMuted.Render(strings.TrimSpace(consent.Notice))
+	footer := styles.TextMuted.Render(" [Entrée] Accepter | [q] Quitter sans accepter ")
+
+	inner := lipgloss.JoinVertical(lipgloss.Left, title, "", body, "", footer)
+	return box.Render(inner)
 }
 
 func (m *AppModel) renderTabs() string {

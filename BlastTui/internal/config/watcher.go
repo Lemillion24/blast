@@ -17,6 +17,7 @@ type Config struct {
 		LogLevel        string        `yaml:"log_level"`
 		LogFile         string        `yaml:"log_file"`
 		RefreshInterval time.Duration `yaml:"refresh_interval"`
+		ConsentFile     string        `yaml:"consent_file"`
 	} `yaml:"app"`
 
 	Monitor struct {
@@ -103,6 +104,7 @@ func DefaultConfig() *Config {
 	cfg.App.LogLevel = "info"
 	cfg.App.LogFile = "logs/blast.log"
 	cfg.App.RefreshInterval = time.Second
+	cfg.App.ConsentFile = "data/consent.json"
 	cfg.Monitor.TopProcesses = 15
 	cfg.Monitor.DiskPath = "/"
 	cfg.Network.CaptureInterface = "any"

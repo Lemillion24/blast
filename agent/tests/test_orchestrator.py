@@ -92,6 +92,26 @@ def test_task_router_parses_fenced_json() -> None:
     assert parsed == {"threat_level": "high", "confidence": 0.8}
 
 
+def test_task_router_allowlists_response_keys() -> None:
+    """Un champ inconnu (injecté) est écarté de la réponse LLM."""
+    parsed = TaskRouter._parse_analysis(
+        """{"threat_level": "high", "confidence": 0.8,
+            "reasoning": "ok", "suggested_action": "kill",
+            "secret_leak": "data", "exec": "rm -rf /"}"""
+    )
+    assert parsed == {
+        "threat_level": "high",
+        "confidence": 0.8,
+        "reasoning": "ok",
+        "suggested_action": "kill",
+    }
+
+
+def test_task_router_parses_non_dict_as_empty() -> None:
+    assert TaskRouter._parse_analysis('["not", "a", "dict"]') == {}
+    assert TaskRouter._parse_analysis("not json at all") == {}
+
+
 def test_remote_bind_requires_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("BLAST_HOST", "0.0.0.0")
     monkeypatch.setenv("BLAST_API_KEY", "")
@@ -165,7 +185,9 @@ def _mock_orchestrator_with_key(api_key: str) -> MagicMock:
     return orchestrator
 
 
-def _post_request(path: str, headers: list[tuple[bytes, bytes]], client: tuple[str, int]) -> Request:
+def _post_request(
+    path: str, headers: list[tuple[bytes, bytes]], client: tuple[str, int]
+) -> Request:
     return Request(
         {
             "type": "http",

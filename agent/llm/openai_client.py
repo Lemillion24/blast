@@ -31,15 +31,27 @@ class OpenAIClient(LLMClient):
 
     async def chat(self, system_prompt: str, user_prompt: str) -> LLMResponse:
         client = self._ensure_client()
-        resp = await client.chat.completions.create(
-            model=self.config.model,
-            temperature=self.config.temperature,
-            max_tokens=self.config.max_tokens,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        )
+        if self.config.json_mode:
+            resp = await client.chat.completions.create(
+                model=self.config.model,
+                temperature=self.config.temperature,
+                max_tokens=self.config.max_tokens,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+                response_format={"type": "json_object"},  # type: ignore[arg-type]
+            )
+        else:
+            resp = await client.chat.completions.create(
+                model=self.config.model,
+                temperature=self.config.temperature,
+                max_tokens=self.config.max_tokens,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            )
         choice = resp.choices[0]
         return LLMResponse(
             content=choice.message.content or "",

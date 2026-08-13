@@ -15,9 +15,9 @@ from agent.api.security import (
     RateLimiter,
     RequestSizeLimitMiddleware,
     SecurityHeadersMiddleware,
+    _normalize_ip,
     configure_audit_logging,
     effective_client_ip,
-    _normalize_ip,
 )
 
 

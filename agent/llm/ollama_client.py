@@ -35,12 +35,14 @@ class OllamaClient(LLMClient):
 
     async def chat(self, system_prompt: str, user_prompt: str) -> LLMResponse:
         client = self._ensure_client()
+        format_arg: str | None = "json" if self.config.json_mode else None
         resp = await client.chat(
             model=self.config.model,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
+            format=format_arg,  # type: ignore[arg-type]
         )
         return LLMResponse(
             content=resp["message"]["content"],

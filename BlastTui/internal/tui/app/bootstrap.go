@@ -9,6 +9,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/Lemillion24/blast/internal/config"
+	"github.com/Lemillion24/blast/internal/consent"
 	"github.com/Lemillion24/blast/internal/tui/msg"
 	"github.com/Lemillion24/blast/internal/tui/panels"
 	"github.com/Lemillion24/blast/internal/tui/router"
@@ -63,6 +64,18 @@ func NewAppModel(deps Dependencies) *AppModel {
 		config:          cfg,
 		configPath:      deps.ConfigPath,
 		refreshInterval: refreshInterval,
+	}
+
+	// Consentement premier lancement : demandé tant qu'aucun enregistrement
+	// valide n'existe pour le fichier configuré.
+	m.consentFile = cfg.App.ConsentFile
+	if m.consentFile != "" {
+		if accepted, err := consent.IsAccepted(m.consentFile); err != nil {
+			m.logger.Warn().Err(err).Msg("consentement indécidable, traité comme refus")
+			m.consentPending = true
+		} else {
+			m.consentPending = !accepted
+		}
 	}
 
 	logLevel := zerolog.InfoLevel

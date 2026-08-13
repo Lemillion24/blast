@@ -73,9 +73,16 @@ class TaskRouter:
             "analysis": structured,
         }
 
+    # Allowlist des clés acceptées dans la réponse LLM (défense anti-injection).
+    _ALLOWED_KEYS = {"threat_level", "confidence", "reasoning", "suggested_action"}
+
     @staticmethod
     def _parse_analysis(content: str) -> dict[str, Any]:
-        """Extrait une réponse JSON sans faire confiance au format du fournisseur."""
+        """Extrait une réponse JSON sans faire confiance au format du fournisseur.
+
+        Seules les clés de l'allowlist sont conservées : tout champ ajouté par
+        un contenu injecté est écarté.
+        """
         candidate = content.strip()
         if candidate.startswith("```"):
             lines = candidate.splitlines()
@@ -89,4 +96,6 @@ class TaskRouter:
             parsed = json.loads(candidate)
         except (json.JSONDecodeError, TypeError):
             return {}
-        return parsed if isinstance(parsed, dict) else {}
+        if not isinstance(parsed, dict):
+            return {}
+        return {k: v for k, v in parsed.items() if k in TaskRouter._ALLOWED_KEYS}

@@ -7,6 +7,8 @@ app:
   # Sous systemd (ProtectSystem=strict), utiliser le répertoire LogsDirectory :
   # log_file: /var/log/blast/blast.log
   refresh_interval: 1s     # fréquence de rafraîchissement du TUI
+  # Consentement télémétrie (premier lancement). Vide = jamais demandé.
+  # consent_file: data/consent.json
 
 monitor:
   top_processes: 15        # nombre de processus affichés dans le panneau

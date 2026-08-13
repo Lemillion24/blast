@@ -57,6 +57,10 @@ type AppModel struct {
 	configStop      func() error
 	refreshInterval time.Duration
 
+	// Consentement premier lancement (brique sécurité utilisateur)
+	consentFile    string
+	consentPending bool
+
 	// Agent modal
 	showAgentModal bool
 	agentPanel     *panels.AgentPanel

@@ -17,10 +17,29 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Champs posés par logging sur l'enregistrement : non réexportés dans le JSON d'audit.
 _STD_LOG_ATTRS = {
-    "name", "msg", "args", "levelname", "levelno", "pathname", "filename",
-    "module", "exc_info", "exc_text", "stack_info", "lineno", "funcName",
-    "created", "msecs", "relativeCreated", "thread", "threadName",
-    "processName", "process", "message", "taskName", "asctime",
+    "name",
+    "msg",
+    "args",
+    "levelname",
+    "levelno",
+    "pathname",
+    "filename",
+    "module",
+    "exc_info",
+    "exc_text",
+    "stack_info",
+    "lineno",
+    "funcName",
+    "created",
+    "msecs",
+    "relativeCreated",
+    "thread",
+    "threadName",
+    "processName",
+    "process",
+    "message",
+    "taskName",
+    "asctime",
 }
 
 
@@ -88,9 +107,7 @@ class AuditJSONFormatter(logging.Formatter):
         try:
             return json.dumps(payload, ensure_ascii=False, default=str)
         except TypeError:
-            return json.dumps(
-                {k: str(v) for k, v in payload.items()}, ensure_ascii=False
-            )
+            return json.dumps({k: str(v) for k, v in payload.items()}, ensure_ascii=False)
 
 
 _audit_path_configured: str | None = None

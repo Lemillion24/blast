@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -24,6 +25,7 @@ func mustManager(t *testing.T) *alerts.Manager {
 
 func TestSmoke_RendersPanels(t *testing.T) {
 	cfg := config.DefaultConfig()
+	cfg.App.ConsentFile = filepath.Join(t.TempDir(), "consent.json")
 	manager := mustManager(t)
 	agentClient := agentapi.NewBreakerClient("", agentapi.BreakerConfig{})
 	deps := Dependencies{
@@ -48,6 +50,13 @@ func TestSmoke_RendersPanels(t *testing.T) {
 
 	// Simuler le redimensionnement (débloque m.ready + initialize les panneaux)
 	_, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+
+	// Premier lancement : accepter le consentement télémétrie (brique sécurité
+	// utilisateur) pour atteindre l'écran principal.
+	if !m.consentPending {
+		t.Fatalf("le consentement est attendu sur le premier lancement")
+	}
+	_, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 
 	// Injecter des données réelles dans chaque panneau via le router
 	_, _ = m.Update(msg.StatsMsg{})
