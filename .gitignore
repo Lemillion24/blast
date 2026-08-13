@@ -9,8 +9,14 @@ BlastTui/vendor/
 
 # ─── Python ───
 agent/.venv/
+agent/.venv_test/
 agent/__pycache__/
 **/__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
 *.pyc
 *.pyo
 *.egg-info/
@@ -37,12 +43,10 @@ probes/build/
 # ─── Runtime ───
 logs/
 exports/
+BlastTui/data/
 *.log
 *.pid
 
 # ─── Env ───
 .env
 .env.local
-
-# ─── AI md ───
-*.md

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -53,6 +54,10 @@ type compiledBehaviorRule struct {
 	fileExtensionRe *regexp.Regexp // pré-compilée depuis conditions["file_extension"]
 	processNameRe   *regexp.Regexp // pré-compilée depuis conditions["process_name"]
 	fileSizeGt      int64          // pré-parsée depuis conditions["file_size_gt"]
+	fileRule        bool
+	networkRule     bool
+	boolConditions  map[string]bool
+	excludedPorts   map[int]struct{}
 }
 
 // validSeverities est la whitelist des niveaux de sévérité acceptés.
@@ -70,6 +75,7 @@ const maxWalkFiles = 10000
 
 // Scanner orchestre les différents moteurs de détection.
 type Scanner struct {
+	mu            sync.RWMutex
 	rules         []Rule
 	behaviorRules []compiledBehaviorRule
 	rulesDir      string
@@ -78,6 +84,9 @@ type Scanner struct {
 
 // NewScanner crée un scanner avec le répertoire de règles donné.
 func NewScanner(rulesDir string, yaraCfg *config.YaraConfig) *Scanner {
+	if strings.TrimSpace(rulesDir) == "" {
+		rulesDir = "rules"
+	}
 	if yaraCfg == nil {
 		yaraCfg = &config.YaraConfig{}
 	}
@@ -150,7 +159,17 @@ func hasNestedQuantifiers(pattern string) bool {
 
 // compileRule valide et pré-compile les regex d'une BehaviorRule.
 func compileRule(br BehaviorRule) (compiledBehaviorRule, error) {
-	cr := compiledBehaviorRule{BehaviorRule: br}
+	cr := compiledBehaviorRule{
+		BehaviorRule:   br,
+		boolConditions: make(map[string]bool),
+		excludedPorts:  make(map[int]struct{}),
+	}
+	if strings.TrimSpace(br.Name) == "" {
+		return cr, fmt.Errorf("nom de règle vide")
+	}
+	if len(br.Conditions) == 0 {
+		return cr, fmt.Errorf("règle %q: aucune condition", br.Name)
+	}
 
 	// Valider severity
 	if !validSeverities[strings.ToLower(br.Severity)] {
@@ -183,10 +202,47 @@ func compileRule(br BehaviorRule) (compiledBehaviorRule, error) {
 	// Pré-parser file_size_gt
 	if sizeStr, ok := br.Conditions["file_size_gt"]; ok {
 		size, err := strconv.ParseInt(sizeStr, 10, 64)
-		if err != nil {
+		if err != nil || size < 0 {
 			return cr, fmt.Errorf("règle %q: file_size_gt non numérique %q", br.Name, sizeStr)
 		}
 		cr.fileSizeGt = size
+	}
+
+	for key, value := range br.Conditions {
+		switch key {
+		case "file_extension", "file_size_gt":
+			cr.fileRule = true
+		case "file_executable", "file_hidden", "file_in_tmp":
+			parsed, err := strconv.ParseBool(strings.TrimSpace(value))
+			if err != nil {
+				return cr, fmt.Errorf("règle %q: %s doit être true ou false", br.Name, key)
+			}
+			cr.boolConditions[key] = parsed
+			cr.fileRule = true
+		case "process_name":
+			cr.networkRule = true
+		case "has_outbound_connection":
+			parsed, err := strconv.ParseBool(strings.TrimSpace(value))
+			if err != nil {
+				return cr, fmt.Errorf("règle %q: %s doit être true ou false", br.Name, key)
+			}
+			cr.boolConditions[key] = parsed
+			cr.networkRule = true
+		case "connection_port_not_in":
+			for _, rawPort := range strings.Split(value, ",") {
+				port, err := strconv.Atoi(strings.TrimSpace(rawPort))
+				if err != nil || port < 1 || port > 65535 {
+					return cr, fmt.Errorf("règle %q: port invalide %q", br.Name, rawPort)
+				}
+				cr.excludedPorts[port] = struct{}{}
+			}
+			cr.networkRule = true
+		default:
+			return cr, fmt.Errorf("règle %q: condition inconnue %q", br.Name, key)
+		}
+	}
+	if cr.fileRule && cr.networkRule {
+		return cr, fmt.Errorf("règle %q: conditions fichier et réseau mélangées", br.Name)
 	}
 
 	return cr, nil
@@ -195,6 +251,8 @@ func compileRule(br BehaviorRule) (compiledBehaviorRule, error) {
 // LoadRules charge les règles YARA et YAML depuis le répertoire configuré.
 // Les règles avec des regex invalides ou des champs incorrects sont rejetées.
 func (s *Scanner) LoadRules() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.rules = nil
 	s.behaviorRules = nil
 
@@ -271,11 +329,16 @@ func (s *Scanner) LoadRules() error {
 
 // ScanFile analyse un fichier avec toutes les règles comportementales YAML.
 func (s *Scanner) ScanFile(path string) ([]Alert, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	var alerts []Alert
 
 	info, err := os.Stat(path)
 	if err != nil {
-		return alerts, nil
+		return alerts, fmt.Errorf("stat %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return alerts, fmt.Errorf("scan refusé pour un fichier non régulier: %s", path)
 	}
 
 	for _, rule := range s.behaviorRules {
@@ -316,9 +379,7 @@ func (s *Scanner) ScanFile(path string) ([]Alert, error) {
 	if s.yaraScanner != nil && s.yaraScanner.Available() {
 		yaraAlerts, err := s.yaraScanner.ScanFile(path)
 		if err != nil && err != ErrNoRules && err != ErrNoRulesDir {
-			// Log error but continue with other scans
-			// In production, use proper logging
-			_ = err
+			return alerts, fmt.Errorf("scan YARA %s: %w", path, err)
 		}
 		alerts = append(alerts, yaraAlerts...)
 	}
@@ -328,6 +389,9 @@ func (s *Scanner) ScanFile(path string) ([]Alert, error) {
 
 // matchBehaviorRule évalue les conditions pré-compilées d'une règle sur un fichier.
 func matchBehaviorRule(rule compiledBehaviorRule, path string, info os.FileInfo) bool {
+	if !rule.fileRule {
+		return false
+	}
 	for key, value := range rule.Conditions {
 		switch key {
 		case "file_extension":
@@ -335,32 +399,29 @@ func matchBehaviorRule(rule compiledBehaviorRule, path string, info os.FileInfo)
 				return false
 			}
 		case "file_executable":
-			if value == "true" && info.Mode()&0o111 == 0 {
+			if (info.Mode()&0o111 != 0) != rule.boolConditions[key] {
 				return false
 			}
 		case "file_hidden":
-			if value == "true" && !strings.HasPrefix(filepath.Base(path), ".") {
+			if strings.HasPrefix(filepath.Base(path), ".") != rule.boolConditions[key] {
 				return false
 			}
 		case "file_in_tmp":
-			if value == "true" {
-				inTmp := strings.HasPrefix(path, "/tmp") ||
-					strings.HasPrefix(path, "/dev/shm") ||
-					strings.HasPrefix(path, "/var/tmp")
-				if !inTmp {
-					return false
-				}
+			cleanPath := filepath.Clean(path)
+			inTmp := cleanPath == "/tmp" || strings.HasPrefix(cleanPath, "/tmp/") ||
+				cleanPath == "/dev/shm" || strings.HasPrefix(cleanPath, "/dev/shm/") ||
+				cleanPath == "/var/tmp" || strings.HasPrefix(cleanPath, "/var/tmp/")
+			if inTmp != rule.boolConditions[key] {
+				return false
 			}
 		case "file_size_gt":
 			if info.Size() <= rule.fileSizeGt {
 				return false
 			}
 		case "process_name", "has_outbound_connection", "connection_port_not_in":
-			// Conditions réseau/process : évaluées dans ScanConnections()
-			continue
-		default:
-			continue
+			return false
 		}
+		_ = value
 	}
 	return true
 }
@@ -368,31 +429,24 @@ func matchBehaviorRule(rule compiledBehaviorRule, path string, info os.FileInfo)
 // ScanConnections évalue les règles comportementales sur une connexion réseau.
 // Utilise les regex pré-compilées pour la corrélation processus ↔ connexion.
 func (s *Scanner) ScanConnections(processName string, remoteAddr string, remotePort int) []Alert {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	var alerts []Alert
 
 	for _, rule := range s.behaviorRules {
-		_, hasOutbound := rule.Conditions["has_outbound_connection"]
-		if rule.processNameRe == nil || !hasOutbound {
+		if !rule.networkRule {
 			continue
 		}
-
-		if !rule.processNameRe.MatchString(processName) {
+		if hasOutbound, ok := rule.boolConditions["has_outbound_connection"]; ok && !hasOutbound {
+			continue
+		}
+		if rule.processNameRe != nil && !rule.processNameRe.MatchString(processName) {
 			continue
 		}
 
 		// Vérifier l'exclusion de ports
-		if excludePorts, ok := rule.Conditions["connection_port_not_in"]; ok {
-			portStr := fmt.Sprintf("%d", remotePort)
-			excluded := false
-			for _, p := range strings.Split(excludePorts, ",") {
-				if strings.TrimSpace(p) == portStr {
-					excluded = true
-					break
-				}
-			}
-			if excluded {
-				continue
-			}
+		if _, excluded := rule.excludedPorts[remotePort]; excluded {
+			continue
 		}
 
 		alerts = append(alerts, Alert{
@@ -413,41 +467,84 @@ type RulesLoadedMsg []Rule
 // ScanResultMsg transporte les alertes issues d'un scan.
 type ScanResultMsg []Alert
 
+// SecurityErrorMsg signale un scan ou chargement incomplet au TUI.
+type SecurityErrorMsg struct {
+	Operation string
+	Err       error
+}
+
 // LoadRulesCmd est la commande Bubbletea pour charger les règles.
 func LoadRulesCmd() tea.Cmd {
+	return LoadRulesForScannerCmd(NewScanner("rules", nil))
+}
+
+// LoadRulesForScannerCmd charge les règles du scanner injecté.
+func LoadRulesForScannerCmd(scanner *Scanner) tea.Cmd {
 	return func() tea.Msg {
-		scanner := NewScanner("rules", nil)
-		if err := scanner.LoadRules(); err != nil {
-			return RulesLoadedMsg(nil)
+		if scanner == nil {
+			return SecurityErrorMsg{Operation: "load rules", Err: fmt.Errorf("scanner unavailable")}
 		}
-		return RulesLoadedMsg(scanner.rules)
+		if err := scanner.LoadRules(); err != nil {
+			return SecurityErrorMsg{Operation: "load rules", Err: err}
+		}
+		return RulesLoadedMsg(scanner.Rules())
 	}
+}
+
+// Rules retourne une copie des règles chargées.
+func (s *Scanner) Rules() []Rule {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]Rule(nil), s.rules...)
 }
 
 // QuickScanCmd lance un scan rapide sur /tmp et /dev/shm (zones à risque).
 // Limité à maxWalkFiles fichiers pour éviter les scans infinis.
 func QuickScanCmd() tea.Cmd {
+	return QuickScanTargetsCmd(
+		NewScanner("rules", nil),
+		[]string{"/tmp", "/dev/shm", "/var/tmp"},
+	)
+}
+
+// QuickScanTargetsCmd lance un scan avec le scanner et les cibles configurés.
+func QuickScanTargetsCmd(scanner *Scanner, targets []string) tea.Cmd {
 	return func() tea.Msg {
-		scanner := NewScanner("rules", nil)
-		_ = scanner.LoadRules()
+		if scanner == nil {
+			return SecurityErrorMsg{Operation: "quick scan", Err: fmt.Errorf("scanner unavailable")}
+		}
+		if len(targets) == 0 {
+			targets = []string{"/tmp", "/dev/shm", "/var/tmp"}
+		}
+		if err := scanner.LoadRules(); err != nil {
+			return SecurityErrorMsg{Operation: "load rules", Err: err}
+		}
 
 		var allAlerts []Alert
-		targets := []string{"/tmp", "/dev/shm", "/var/tmp"}
 		fileCount := 0
 
 		for _, target := range targets {
-			_ = filepath.Walk(target, func(path string, info os.FileInfo, err error) error {
-				if err != nil || info.IsDir() {
+			walkErr := filepath.Walk(target, func(path string, info os.FileInfo, err error) error {
+				if err != nil {
+					return err
+				}
+				if info == nil || info.IsDir() || !info.Mode().IsRegular() {
 					return nil
 				}
 				fileCount++
 				if fileCount > maxWalkFiles {
 					return filepath.SkipAll
 				}
-				alerts, _ := scanner.ScanFile(path)
+				alerts, scanErr := scanner.ScanFile(path)
+				if scanErr != nil {
+					return scanErr
+				}
 				allAlerts = append(allAlerts, alerts...)
 				return nil
 			})
+			if walkErr != nil {
+				return SecurityErrorMsg{Operation: "quick scan", Err: walkErr}
+			}
 		}
 
 		return ScanResultMsg(allAlerts)

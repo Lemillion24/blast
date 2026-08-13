@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: BlastTui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache-dependency-path: BlastTui/go.sum
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.11.4
+          working-directory: BlastTui
+      - name: Format
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Test with race detector
+        run: go test -race -count=3 ./...
+      - name: Enforce TUI coverage
+        run: |
+          go test -coverprofile=panels.cover ./internal/tui/panels
+          panels="$(go tool cover -func=panels.cover | awk '/total:/ {gsub("%", "", $3); print $3}')"
+          awk -v value="$panels" 'BEGIN { exit !(value > 60) }'
+          go test -coverprofile=router.cover ./internal/tui/router
+          router="$(go tool cover -func=router.cover | awk '/total:/ {gsub("%", "", $3); print $3}')"
+          awk -v value="$router" 'BEGIN { exit !(value > 80) }'
+      - name: Build
+        run: go build -race -trimpath -ldflags "-X main.version=ci" ./cmd/blast/
+
+  python:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: agent/uv.lock
+      - name: Install locked dependencies
+        run: uv sync --locked --extra dev
+      - name: Ruff
+        run: uv run ruff format --check . && uv run ruff check .
+      - name: Mypy
+        run: uv run mypy . --ignore-missing-imports
+      - name: Tests
+        run: uv run pytest --cov=api --cov=llm --cov=orchestrator --cov=shared --cov=sub_agents --cov-report=term-missing --cov-fail-under=60

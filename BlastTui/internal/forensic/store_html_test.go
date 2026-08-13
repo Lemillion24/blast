@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,11 +65,11 @@ func TestExportHTML(t *testing.T) {
 	if !strings.Contains(html, "BLAST Forensic Timeline") {
 		t.Error("Missing title")
 	}
-	if !strings.Contains(html, "chart.js") {
-		t.Error("Missing Chart.js CDN")
+	if !strings.Contains(html, "Content-Security-Policy") {
+		t.Error("Missing restrictive CSP")
 	}
-	if !strings.Contains(html, "Chart.js") && !strings.Contains(html, "chart.js") {
-		t.Error("Missing Chart.js reference")
+	if strings.Contains(html, "https://cdn.") {
+		t.Error("Forensic export must not load third-party scripts")
 	}
 
 	// Vérifier que EventsJSON est injecté
@@ -95,6 +96,85 @@ func TestExportHTML(t *testing.T) {
 	// Vérifier que le fichier est un HTML valide (ouvrable dans un navigateur)
 	if !strings.HasPrefix(strings.TrimSpace(html), "<!DOCTYPE html>") {
 		t.Error("HTML doesn't start with DOCTYPE")
+	}
+}
+
+func TestExportHTMLTreatsEventsAsUntrustedText(t *testing.T) {
+	store, err := NewEventStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	malicious := `</script><img src=x onerror=alert(1)>`
+	if err := store.Insert(context.Background(), Event{
+		Timestamp: time.Now(), Type: malicious, Source: malicious,
+		Severity: malicious, Detail: malicious,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	if err := store.ExportHTML(context.Background(), &output, QueryOptions{Limit: 10}); err != nil {
+		t.Fatal(err)
+	}
+	html := output.String()
+	if strings.Contains(html, malicious) {
+		t.Fatal("untrusted event was embedded as executable markup")
+	}
+	if !strings.Contains(html, `\u003c/script\u003e`) {
+		t.Fatal("expected JSON HTML escaping is missing")
+	}
+	if !strings.Contains(html, "detail.textContent") {
+		t.Fatal("event table does not use textContent")
+	}
+}
+
+// TestExportHTMLScriptBreakout vérifie que les données ne peuvent pas fermer
+// le bloc <script> ni ouvrir un commentaire HTML, quelle que soit la casse.
+func TestExportHTMLScriptBreakout(t *testing.T) {
+	store, err := NewEventStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	payloads := []string{
+		`</script><script>alert(1)</script>`,
+		`</SCRIPT><script>alert(1)</SCRIPT>`,
+		`<!-- comment malveillant -->`,
+		`-->`,
+		"ligne séparateur \u2028 ligne2 \u2029 fin",
+		`]]><img src=x onerror=alert(2)>`,
+	}
+	for i, p := range payloads {
+		if err := store.Insert(context.Background(), Event{
+			Timestamp: time.Now(), Type: "ALERT", Source: "attacker",
+			Severity: "high", Detail: p, CreatedAt: time.Now(),
+			PID: i + 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var output strings.Builder
+	if err := store.ExportHTML(context.Background(), &output, QueryOptions{Limit: 10}); err != nil {
+		t.Fatal(err)
+	}
+	html := output.String()
+
+	// Le template contient exactement 2 balises de fermeture </script>.
+	// Aucune donnée injectée ne doit en ajouter une.
+	if got := strings.Count(html, "</script>"); got != 2 {
+		t.Fatalf("data closed a script block: found %d </script>, want 2", got)
+	}
+	if strings.Contains(strings.ToLower(html), "<!--") {
+		t.Fatal("data opened an HTML comment")
+	}
+	// L'échappement HTML de json.Marshal doit être présent.
+	if !strings.Contains(html, `\u003c`) {
+		t.Fatal("expected \\u003c escaping of '<'")
+	}
+	if !strings.Contains(html, `\u2028`) && !strings.Contains(html, `\u2029`) {
+		t.Fatal("expected U+2028/U+2029 escaping")
 	}
 }
 
@@ -410,8 +490,8 @@ func TestExportHTMLToFile(t *testing.T) {
 	if !strings.Contains(html, "BLAST Forensic Timeline") {
 		t.Error("HTML file missing title")
 	}
-	if !strings.Contains(html, "chart.js") && !strings.Contains(html, "Chart.js") {
-		t.Error("HTML file missing Chart.js")
+	if !strings.Contains(html, "renderChart") {
+		t.Error("HTML file missing chart renderer")
 	}
 }
 

@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from enum import Enum
-from typing import Optional
+from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
 
-class ProcessState(str, Enum):
+class ProcessState(StrEnum):
     RUNNING = "running"
     SLEEPING = "sleeping"
     STOPPED = "stopped"
@@ -59,7 +58,7 @@ class ProcessSnapshot(BaseModel):
     roots: list[ProcessNode] = Field(default_factory=list)
 
 
-class ChangeType(str, Enum):
+class ChangeType(StrEnum):
     CREATED = "created"
     TERMINATED = "terminated"
     MODIFIED = "modified"
@@ -74,8 +73,8 @@ class ProcessDelta(BaseModel):
     pid: int
     name: str
     detail: str
-    previous_state: Optional[dict] = None
-    current_state: Optional[dict] = None
+    previous_state: dict | None = None
+    current_state: dict | None = None
     severity_hint: float = 0.0  # 0.0 = normal, 1.0 = très suspect
 
 
@@ -89,5 +88,5 @@ class DifferentialAnalysis(BaseModel):
     deltas: list[ProcessDelta] = Field(default_factory=list)
     total_changes: int = 0
     suspicious_count: int = 0
-    llm_analysis: Optional[str] = None
-    threat_level: Optional[str] = None
+    llm_analysis: str | None = None
+    threat_level: str | None = None

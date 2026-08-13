@@ -47,12 +47,20 @@ class ForensicAgent(BaseSubAgent):
         network_events = sources.get("network", [])
         security_events = sources.get("security", [])
         if network_events and security_events:
-            insights.append({
-                "type": "cross_correlation",
-                "severity": "high",
-                "detail": f"Activité réseau ({len(network_events)}) + alerte sécurité ({len(security_events)}) simultanées",
-                "source_count": {"network": len(network_events), "security": len(security_events)},
-            })
+            insights.append(
+                {
+                    "type": "cross_correlation",
+                    "severity": "high",
+                    "detail": (
+                        f"Activité réseau ({len(network_events)}) + alerte sécurité "
+                        f"({len(security_events)}) simultanées"
+                    ),
+                    "source_count": {
+                        "network": len(network_events),
+                        "security": len(security_events),
+                    },
+                }
+            )
 
         return insights
 

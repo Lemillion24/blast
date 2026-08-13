@@ -15,16 +15,24 @@ import (
 // MonitorPanel affiche les métriques système : CPU, RAM, Disk, processus.
 type MonitorPanel struct {
 	PanelBase
-	stats monitor.SystemStats
+	stats        monitor.SystemStats
+	topProcesses int
+	diskPath     string
 }
 
-func NewMonitorPanel() MonitorPanel {
-	return MonitorPanel{}
+func NewMonitorPanel(topProcesses int, diskPath string) MonitorPanel {
+	if topProcesses <= 0 {
+		topProcesses = 15
+	}
+	if diskPath == "" {
+		diskPath = "/"
+	}
+	return MonitorPanel{topProcesses: topProcesses, diskPath: diskPath}
 }
 
 // Init implémente PanelModel.Init
 func (m MonitorPanel) Init() tea.Cmd {
-	return FetchStatsCmd()
+	return FetchStatsCmd(m.diskPath, m.topProcesses)
 }
 
 // Update implémente PanelModel.Update
@@ -34,7 +42,16 @@ func (m MonitorPanel) Update(teaMsg tea.Msg) (tea.Model, tea.Cmd) {
 		m.stats = monitor.SystemStats(msg)
 		return m, nil
 	case msg.RefreshMsg:
-		return m, FetchStatsCmd()
+		return m, FetchStatsCmd(m.diskPath, m.topProcesses)
+	case msg.ConfigChangedMsg:
+		if msg.Config != nil {
+			if msg.Config.Monitor.TopProcesses > 0 {
+				m.topProcesses = msg.Config.Monitor.TopProcesses
+			}
+			if msg.Config.Monitor.DiskPath != "" {
+				m.diskPath = msg.Config.Monitor.DiskPath
+			}
+		}
 	}
 	return m, nil
 }
@@ -63,19 +80,15 @@ func (m MonitorPanel) View() string {
 }
 
 // SetSize implémente PanelModel.SetSize
-func (m MonitorPanel) SetSize(width, height int) {
-	// MonitorPanel n'a pas besoin de taille spécifique pour l'instant
-}
-
 // MessageType implémente PanelModel.MessageType
 func (m MonitorPanel) MessageType() msg.MessageType {
 	return msg.MsgTypeMonitor
 }
 
 // FetchStatsCmd collecte les métriques système en arrière-plan.
-func FetchStatsCmd() tea.Cmd {
+func FetchStatsCmd(diskPath string, topProcesses int) tea.Cmd {
 	return func() tea.Msg {
-		stats, err := monitor.Collect()
+		stats, err := monitor.CollectWithOptions(diskPath, topProcesses)
 		if err != nil {
 			return nil
 		}

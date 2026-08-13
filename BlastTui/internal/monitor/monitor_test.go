@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"os"
 	"testing"
 
 	"github.com/shirou/gopsutil/v4/process"
@@ -8,8 +9,8 @@ import (
 
 func TestCheckProcessSafe_ProtectedPID(t *testing.T) {
 	tests := []struct {
-		name string
-		pid  int32
+		name    string
+		pid     int32
 		wantErr bool
 	}{
 		{"PID 1 (init/systemd) is protected", 1, true},
@@ -31,27 +32,20 @@ func TestCheckProcessSafe_ProtectedPID(t *testing.T) {
 	}
 }
 
-func TestCheckProcessSafe_RegularPID(t *testing.T) {
-	// Use current process (this test runner) — should be safe
-	p, err := process.NewProcess(int32(0)) // 0 = current process on Linux
+func TestCheckProcessSafe_SelfPIDProtected(t *testing.T) {
+	p, err := process.NewProcess(int32(os.Getpid()))
 	if err != nil {
-		t.Skipf("cannot create self process: %v", err)
+		t.Fatalf("cannot inspect test process: %v", err)
 	}
-	// Current process is typically not protected unless it is PID 1
-	pid := p.Pid
-	if pid == 1 {
-		t.Skip("test running as PID 1, cannot test regular PID")
-	}
-	err = checkProcessSafe(p)
-	if err != nil {
-		t.Errorf("checkProcessSafe(self PID %d) should be safe, got: %v", pid, err)
+	if err := checkProcessSafe(p); err == nil {
+		t.Fatalf("checkProcessSafe(self PID %d) should refuse the process", p.Pid)
 	}
 }
 
 func TestCheckProcessSafe_ProtectedName(t *testing.T) {
 	tests := []struct {
-		name string
-		pid  int32
+		name    string
+		pid     int32
 		wantErr bool
 	}{
 		{"process named systemd should be protected", 1, true},

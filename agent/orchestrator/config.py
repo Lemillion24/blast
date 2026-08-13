@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+
+from dotenv import load_dotenv
 
 
 @dataclass
@@ -12,6 +14,9 @@ class AgentConfig:
     port: int = 8080
     log_level: str = "info"
     api_key: str = ""
+    tls_cert: str = ""
+    tls_key: str = ""
+    trust_proxy_headers: bool = False
 
 
 @dataclass
@@ -31,7 +36,7 @@ class LLMProvidersConfig:
 @dataclass
 class RedisConfig:
     url: str = "redis://localhost:6379/0"
-    enabled: bool = True
+    enabled: bool = False
 
 
 @dataclass
@@ -41,21 +46,46 @@ class AppConfig:
     redis: RedisConfig = field(default_factory=RedisConfig)
     rules_dir: str = "rules"
     export_dir: str = "exports"
+    audit_log: str = ""
 
     @classmethod
     def from_env(cls) -> AppConfig:
-        """Charge la config depuis les variables d'environnement (dotenv support)."""
+        """Charge .env puis les variables d'environnement, sans écraser le shell."""
         import os
+
+        repository_root = Path(__file__).resolve().parents[2]
+        load_dotenv(repository_root / ".env", override=False)
 
         def env(key: str, default: str = "") -> str:
             return os.environ.get(key, default)
 
+        host = env("BLAST_HOST", "127.0.0.1")
+        api_key = env("BLAST_API_KEY")
+        tls_cert = env("BLAST_TLS_CERT")
+        tls_key = env("BLAST_TLS_KEY")
+        try:
+            loopback = ipaddress.ip_address(host.strip("[]")).is_loopback
+        except ValueError:
+            loopback = host.rstrip(".").lower() == "localhost"
+        if not loopback and not api_key:
+            raise ValueError("BLAST_API_KEY is required when BLAST_HOST is not loopback")
+        if not loopback and (not tls_cert or not tls_key):
+            raise ValueError(
+                "BLAST_TLS_CERT and BLAST_TLS_KEY are required when BLAST_HOST is not loopback"
+            )
+        if bool(tls_cert) != bool(tls_key):
+            raise ValueError("BLAST_TLS_CERT and BLAST_TLS_KEY must be set together")
+
         return cls(
             agent=AgentConfig(
-                host=env("BLAST_HOST", "127.0.0.1"),
+                host=host,
                 port=int(env("BLAST_PORT", "8080")),
                 log_level=env("BLAST_LOG_LEVEL", "info"),
-                api_key=env("BLAST_API_KEY"),
+                api_key=api_key,
+                tls_cert=tls_cert,
+                tls_key=tls_key,
+                trust_proxy_headers=env("BLAST_TRUST_PROXY_HEADERS", "false").lower()
+                in ("1", "true", "yes", "on"),
             ),
             llm=LLMProvidersConfig(
                 openai_api_key=env("OPENAI_API_KEY"),
@@ -71,6 +101,7 @@ class AppConfig:
             ),
             redis=RedisConfig(
                 url=env("REDIS_URL", "redis://localhost:6379/0"),
-                enabled=env("REDIS_ENABLED", "true").lower() == "true",
+                enabled=env("REDIS_ENABLED", "false").lower() == "true",
             ),
+            audit_log=env("BLAST_AUDIT_LOG"),
         )

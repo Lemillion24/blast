@@ -54,6 +54,7 @@ func TestInsert(t *testing.T) {
 		Source:    "monitor",
 		Severity:  "high",
 		Detail:    `{"msg": "test alert"}`,
+		PID:       4242,
 		CreatedAt: now,
 	}
 
@@ -80,6 +81,9 @@ func TestInsert(t *testing.T) {
 	}
 	if evt.ID != 1 {
 		t.Errorf("expected ID 1, got %d", evt.ID)
+	}
+	if evt.PID != 4242 {
+		t.Errorf("expected PID 4242, got %d", evt.PID)
 	}
 }
 
@@ -278,7 +282,7 @@ func TestExportCSV(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 
-	e := Event{Timestamp: now, Type: "ALERT", Source: "monitor", Severity: "high", Detail: `{"test": true}`, CreatedAt: now}
+	e := Event{Timestamp: now, Type: "ALERT", Source: "monitor", Severity: "high", Detail: `{"test": true}`, PID: 42, CreatedAt: now}
 	if err := store.Insert(ctx, e); err != nil {
 		t.Fatalf("Insert failed: %v", err)
 	}
@@ -300,7 +304,7 @@ func TestExportCSV(t *testing.T) {
 	}
 
 	header := records[0]
-	expectedHeader := []string{"id", "timestamp", "type", "source", "severity", "detail", "created_at"}
+	expectedHeader := []string{"id", "timestamp", "type", "source", "severity", "detail", "pid", "created_at"}
 	for i, h := range expectedHeader {
 		if i >= len(header) || header[i] != h {
 			t.Errorf("Header mismatch at %d: got %v, expected %v", i, header, expectedHeader)
@@ -311,6 +315,9 @@ func TestExportCSV(t *testing.T) {
 	data := records[1]
 	if data[2] != "ALERT" || data[3] != "monitor" || data[4] != "high" {
 		t.Errorf("Data row mismatch: %v", data)
+	}
+	if data[6] != "42" {
+		t.Errorf("PID missing from CSV row: %v", data)
 	}
 }
 

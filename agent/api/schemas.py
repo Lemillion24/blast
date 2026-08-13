@@ -1,21 +1,29 @@
 from __future__ import annotations
 
-from pydantic import BaseModel
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+ThreatLevel = Literal["none", "low", "medium", "high", "critical", "unknown"]
 
 
 class AnalysisRequest(BaseModel):
-    context: str
-    data: dict | None = None
-    instruction: str = "Analyze this security data and detect anomalies."
+    context: str = Field(max_length=64)
+    data: dict[str, Any] | None = None
+    instruction: str = Field(
+        default="Analyze this security data and detect anomalies.",
+        min_length=1,
+        max_length=2000,
+    )
 
 
 class AnalysisResponse(BaseModel):
-    threat_level: str  # none, low, medium, high, critical
-    confidence: float
-    reasoning: str
-    suggested_action: str
-    raw_llm_output: str | None = None
-    model_used: str = ""
+    threat_level: ThreatLevel
+    confidence: float = Field(ge=0, le=1)
+    reasoning: str = Field(max_length=10_000)
+    suggested_action: str = Field(max_length=4_000)
+    raw_llm_output: str | None = Field(default=None, max_length=50_000)
+    model_used: str = Field(default="", max_length=256)
 
 
 class OrchestratorStatus(BaseModel):
@@ -24,6 +32,7 @@ class OrchestratorStatus(BaseModel):
     uptime_seconds: float
     events_processed: int
     alerts_generated: int
+    llm_configured: dict[str, bool]
     llm_connected: dict[str, bool]
 
 

@@ -1,33 +1,23 @@
 from __future__ import annotations
 
-import pytest
-
-from agent.llm.ollama_client import OllamaClient
 from agent.llm.base import LLMConfig
+from agent.llm.ollama_client import OllamaClient
 
 
 class TestOllamaClientAvailability:
-    def test_is_available_initially_none(self):
-        """is_available fait une requête HTTP au premier appel."""
-        # On utilise un port qui n'écoute pas pour tester le cas "indisponible"
+    def test_is_available_when_configured(self):
+        """La disponibilité synchrone reflète la configuration, sans I/O."""
         config = LLMConfig(
             base_url="http://127.0.0.1:1",
             model="llama3.2:latest",
         )
         client = OllamaClient(config)
-        # Le premier appel devrait faire une requête et retourner False
-        assert client.is_available is False
+        assert client.is_available is True
 
-    def test_is_available_cached(self):
-        """Le résultat est mis en cache après la première requête."""
-        config = LLMConfig(
-            base_url="http://127.0.0.1:1",
-            model="llama3.2:latest",
-        )
+    def test_is_unavailable_without_endpoint(self):
+        config = LLMConfig(base_url="", model="llama3.2:latest")
         client = OllamaClient(config)
-        first = client.is_available
-        second = client.is_available
-        assert first == second
+        assert client.is_available is False
 
     def test_custom_config(self):
         """Vérifie qu'un config personnalisé est utilisé."""

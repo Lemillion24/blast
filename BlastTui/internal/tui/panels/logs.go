@@ -3,8 +3,8 @@ package panels
 import (
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/Lemillion24/blast/internal/tui/msg"
@@ -82,14 +82,6 @@ func (l LogsPanel) View() string {
 			hint,
 		),
 	)
-}
-
-// SetSize implémente PanelModel.SetSize
-func (l LogsPanel) SetSize(width, height int) {
-	if l.ready {
-		l.viewport.Width = max(1, width-4)
-		l.viewport.Height = max(1, height-8)
-	}
 }
 
 // MessageType implémente PanelModel.MessageType

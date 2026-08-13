@@ -1,6 +1,7 @@
 package panels
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -19,39 +20,87 @@ type ForensicPanel struct {
 	events     []forensic.Event
 	exporting  bool
 	lastExport string
+	exportDir  string
+	maxEvents  int
+	store      *forensic.EventStore
+	lastError  string
 }
 
-func NewForensicPanel() ForensicPanel {
-	return ForensicPanel{}
+func NewForensicPanel(
+	exportDir string,
+	maxEvents int,
+	store *forensic.EventStore,
+) ForensicPanel {
+	if maxEvents <= 0 {
+		maxEvents = 500
+	}
+	return ForensicPanel{exportDir: exportDir, maxEvents: maxEvents, store: store}
 }
 
 // Init implémente PanelModel.Init
 func (f ForensicPanel) Init() tea.Cmd {
-	return nil
+	if f.store == nil {
+		return nil
+	}
+	store := f.store
+	limit := f.maxEvents
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		events, err := store.Query(ctx, forensic.QueryOptions{Limit: limit})
+		if err != nil {
+			return msg.ForensicPersistResultMsg{Error: err.Error()}
+		}
+		return msg.ForensicEventsLoadedMsg(events)
+	}
 }
 
 // Update implémente PanelModel.Update
 func (f ForensicPanel) Update(teaMsg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := teaMsg.(type) {
+	switch message := teaMsg.(type) {
 	case msg.EventMsg:
-		f.events = append([]forensic.Event{forensic.Event(msg)}, f.events...)
-		if len(f.events) > 500 {
-			f.events = f.events[:500]
+		event := forensic.Event(message)
+		f.events = append([]forensic.Event{event}, f.events...)
+		if len(f.events) > f.maxEvents {
+			f.events = f.events[:f.maxEvents]
+		}
+		return f, persistEventCmd(f.store, event)
+	case msg.ForensicEventsLoadedMsg:
+		f.events = append([]forensic.Event(nil), message...)
+	case msg.ForensicPersistResultMsg:
+		f.lastError = message.Error
+	case msg.ConfigChangedMsg:
+		if message.Config != nil {
+			if message.Config.Forensic.ExportDir != "" {
+				f.exportDir = message.Config.Forensic.ExportDir
+			}
+			if message.Config.Forensic.MaxEvents > 0 {
+				f.maxEvents = message.Config.Forensic.MaxEvents
+				if len(f.events) > f.maxEvents {
+					f.events = f.events[:f.maxEvents]
+				}
+			}
 		}
 	case msg.KeyMsg:
-		switch msg.String() {
+		switch message.String() {
 		case "e":
 			f.exporting = true
-			return f, forensic.ExportJSONCmd(f.events)
+			return f, forensic.ExportJSONCmd(f.events, f.exportDir)
 		case "E":
 			f.exporting = true
-			return f, forensic.ExportCSVCmd(f.events)
+			return f, forensic.ExportCSVCmd(f.events, f.exportDir)
+		case "h":
+			f.exporting = true
+			return f, forensic.ExportHTMLCmd(f.events, f.exportDir)
+		case "x":
+			f.exporting = true
+			return f, forensic.ExportSTIXCmd(f.events, f.exportDir)
 		case "c":
 			f.events = nil
 		}
 	case msg.ExportDoneMsg:
 		f.exporting = false
-		f.lastExport = string(msg)
+		f.lastExport = string(message)
 	}
 	return f, nil
 }
@@ -91,7 +140,12 @@ func (f ForensicPanel) View() string {
 		exportStatus = styles.TextMuted.Render("  Exporté : " + f.lastExport)
 	}
 
-	hint := styles.TextMuted.Render("[e] Export JSON  [E] Export CSV  [c] Effacer")
+	hint := styles.TextMuted.Render(
+		"[e] JSON  [E] CSV  [h] HTML  [x] STIX  [c] Effacer la vue",
+	)
+	if f.lastError != "" {
+		exportStatus = styles.AlertCritical.Render("  SQLite : " + f.lastError)
+	}
 
 	return styles.PanelBorder.Render(
 		lipgloss.JoinVertical(lipgloss.Left,
@@ -104,11 +158,21 @@ func (f ForensicPanel) View() string {
 	)
 }
 
-// SetSize implémente PanelModel.SetSize
-func (f ForensicPanel) SetSize(width, height int) {
-	// ForensicPanel n'a pas besoin de taille spécifique pour l'instant
+func persistEventCmd(store *forensic.EventStore, event forensic.Event) tea.Cmd {
+	if store == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := store.Insert(ctx, event); err != nil {
+			return msg.ForensicPersistResultMsg{Error: err.Error()}
+		}
+		return msg.ForensicPersistResultMsg{}
+	}
 }
 
+// SetSize implémente PanelModel.SetSize
 // MessageType implémente PanelModel.MessageType
 func (f ForensicPanel) MessageType() msg.MessageType {
 	return msg.MsgTypeForensic

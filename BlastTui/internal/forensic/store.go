@@ -8,39 +8,30 @@ import (
 	"database/sql"
 	"encoding/csv"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"html/template"
 	"io"
-	"path/filepath"
+	"os"
+	"regexp"
 	"strconv"
 	"strings"
-	"html/template"
 	"time"
 
 	_ "modernc.org/sqlite" // pure Go SQLite driver
+
+	_ "embed"
 )
+
+//go:embed templates/export.html
+var exportHTMLTemplate string
+
+// scriptBreakoutRegexp cible les séquences capables de fermer un bloc <script>
+// quelle que soit la casse.
+var scriptBreakoutRegexp = regexp.MustCompile(`(?i)</script`)
 
 type EventStore struct {
 	db *sql.DB
 }
-
-// ErrNoRulesDir is returned when rules directory is not set.
-var ErrNoRulesDir = errors.New("no rules directory configured")
-
-// ErrNoRules is returned when no YARA rules found in rules directory.
-var ErrNoRules = errors.New("no yara rules found in rules directory")
-
-// ErrTimeout is returned when yara scan times out.
-var ErrTimeout = errors.New("yara scan timeout")
-
-// ErrPathNotAllowed is returned when target path is not in allowed scan roots.
-var ErrPathNotAllowed = errors.New("target path not in allowed scan roots")
-
-// ErrInvalidRuleName is returned when rule filename contains invalid characters.
-var ErrInvalidRuleName = errors.New("rule filename contains invalid characters")
-
-// ErrYaraNotAvailable is returned when yara binary is not found.
-var ErrYaraNotAvailable = errors.New("yara binary not available in PATH")
 
 // NewEventStore crée et initialise la base SQLite avec WAL mode.
 func NewEventStore(path string) (*EventStore, error) {
@@ -54,16 +45,25 @@ func NewEventStore(path string) (*EventStore, error) {
 		db.Close()
 		return nil, fmt.Errorf("enable WAL mode: %w", err)
 	}
+	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("configure sqlite busy timeout: %w", err)
+	}
 
 	// Configurer le pool de connexions
 	db.SetMaxOpenConns(1) // SQLite WAL mode works best with single writer
 	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(time.Hour)
 
 	store := &EventStore{db: db}
 	if err := store.initSchema(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
+	}
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		if err := os.Chmod(path, 0o600); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("secure sqlite permissions: %w", err)
+		}
 	}
 	return store, nil
 }
@@ -78,6 +78,7 @@ func (s *EventStore) initSchema() error {
 		source    TEXT NOT NULL,           -- "monitor", "network", "security", "agent"
 		severity  TEXT NOT NULL,           -- "critical", "high", "medium", "low", "info"
 		detail    TEXT NOT NULL,           -- JSON ou texte
+		pid       INTEGER NOT NULL DEFAULT 0,
 		created   INTEGER NOT NULL         -- Unix nanoseconds (insertion)
 	);
 
@@ -88,8 +89,50 @@ func (s *EventStore) initSchema() error {
 	CREATE INDEX IF NOT EXISTS idx_events_ts_type ON events(ts, type);
 	CREATE INDEX IF NOT EXISTS idx_events_ts_severity ON events(ts, severity);
 	`
-	_, err := s.db.Exec(schema)
-	return err
+	if _, err := s.db.Exec(schema); err != nil {
+		return err
+	}
+	return s.ensurePIDColumn()
+}
+
+func (s *EventStore) ensurePIDColumn() error {
+	hasPID, err := s.hasPIDColumn()
+	if err != nil || hasPID {
+		return err
+	}
+	if _, err := s.db.Exec(`ALTER TABLE events ADD COLUMN pid INTEGER NOT NULL DEFAULT 0`); err != nil {
+		// Another BLAST process may have completed the same migration after our
+		// initial inspection. Re-read the schema before treating it as fatal.
+		hasPID, inspectErr := s.hasPIDColumn()
+		if inspectErr == nil && hasPID {
+			return nil
+		}
+		return fmt.Errorf("migrate events pid column: %w", err)
+	}
+	return nil
+}
+
+func (s *EventStore) hasPIDColumn() (bool, error) {
+	rows, err := s.db.Query(`PRAGMA table_info(events)`)
+	if err != nil {
+		return false, fmt.Errorf("inspect events schema: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			return false, fmt.Errorf("scan events schema: %w", err)
+		}
+		if name == "pid" {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("read events schema: %w", err)
+	}
+	return false, nil
 }
 
 // Insert insère un événement (thread-safe via sql.DB).
@@ -105,10 +148,12 @@ func (s *EventStore) Insert(ctx context.Context, e Event) error {
 	created := e.CreatedAt.UnixNano()
 
 	const query = `
-		INSERT INTO events (ts, type, source, severity, detail, created)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO events (ts, type, source, severity, detail, pid, created)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`
-	_, err := s.db.ExecContext(ctx, query, ts, e.Type, e.Source, e.Severity, e.Detail, created)
+	_, err := s.db.ExecContext(
+		ctx, query, ts, e.Type, e.Source, e.Severity, e.Detail, e.PID, created,
+	)
 	if err != nil {
 		return fmt.Errorf("insert event: %w", err)
 	}
@@ -125,7 +170,7 @@ func (s *EventStore) Query(ctx context.Context, opts QueryOptions) ([]Event, err
 	}
 
 	var args []any
-	query := `SELECT id, ts, type, source, severity, detail, created FROM events WHERE 1=1`
+	query := `SELECT id, ts, type, source, severity, detail, pid, created FROM events WHERE 1=1`
 
 	if opts.Since != nil {
 		query += ` AND ts >= ?`
@@ -167,7 +212,9 @@ func (s *EventStore) Query(ctx context.Context, opts QueryOptions) ([]Event, err
 	for rows.Next() {
 		var e Event
 		var ts, created int64
-		if err := rows.Scan(&e.ID, &ts, &e.Type, &e.Source, &e.Severity, &e.Detail, &created); err != nil {
+		if err := rows.Scan(
+			&e.ID, &ts, &e.Type, &e.Source, &e.Severity, &e.Detail, &e.PID, &created,
+		); err != nil {
 			return nil, fmt.Errorf("scan event: %w", err)
 		}
 		e.Timestamp = time.Unix(0, ts).UTC()
@@ -223,10 +270,9 @@ func (s *EventStore) exportJSON(w io.Writer, events []Event) error {
 // exportCSV exporte en CSV.
 func (s *EventStore) exportCSV(w io.Writer, events []Event) error {
 	cw := csv.NewWriter(w)
-	defer cw.Flush()
 
 	// Header
-	header := []string{"id", "timestamp", "type", "source", "severity", "detail", "created_at"}
+	header := []string{"id", "timestamp", "type", "source", "severity", "detail", "pid", "created_at"}
 	if err := cw.Write(header); err != nil {
 		return err
 	}
@@ -239,13 +285,15 @@ func (s *EventStore) exportCSV(w io.Writer, events []Event) error {
 			e.Source,
 			e.Severity,
 			e.Detail,
+			strconv.Itoa(e.PID),
 			e.CreatedAt.UTC().Format(time.RFC3339Nano),
 		}
 		if err := cw.Write(record); err != nil {
 			return err
 		}
 	}
-	return nil
+	cw.Flush()
+	return cw.Error()
 }
 
 // exportSTIX exporte au format STIX 2.1 (bundle d'objets observed-data).
@@ -305,14 +353,14 @@ func (s *EventStore) ExportHTML(ctx context.Context, w io.Writer, opts QueryOpti
 
 	// Convertir les événements en format JSON pour le template
 	type exportEvent struct {
-		ID        int64   `json:"id"`
-		Timestamp string  `json:"timestamp"`
-		Type      string  `json:"type"`
-		Source    string  `json:"source"`
-		Severity  string  `json:"severity"`
-		Detail    string  `json:"detail"`
-		PID       int     `json:"pid,omitempty"`
-		CreatedAt string  `json:"created_at"`
+		ID        int64  `json:"id"`
+		Timestamp string `json:"timestamp"`
+		Type      string `json:"type"`
+		Source    string `json:"source"`
+		Severity  string `json:"severity"`
+		Detail    string `json:"detail"`
+		PID       int    `json:"pid,omitempty"`
+		CreatedAt string `json:"created_at"`
 	}
 
 	exportEvents := make([]exportEvent, len(events))
@@ -329,7 +377,7 @@ func (s *EventStore) ExportHTML(ctx context.Context, w io.Writer, opts QueryOpti
 		}
 	}
 
-	eventsJSON, err := json.Marshal(exportEvents)
+	eventsJSON, err := marshalEventsJSON(exportEvents)
 	if err != nil {
 		return fmt.Errorf("marshal events JSON: %w", err)
 	}
@@ -357,24 +405,41 @@ func (s *EventStore) ExportHTML(ctx context.Context, w io.Writer, opts QueryOpti
 	}
 
 	data := struct {
-		EventsJSON   template.JS
-		ExportTime   string
-		EventCount   int
+		EventsJSON    template.JS
+		ExportTime    string
+		EventCount    int
 		FilterSummary string
 	}{
-		EventsJSON:    template.JS(eventsJSON),
+		EventsJSON:    eventsJSON,
 		ExportTime:    time.Now().Format("2006-01-02 15:04:05"),
 		EventCount:    len(events),
 		FilterSummary: filterSummary,
 	}
 
-	tmplPath := filepath.Join("templates", "export.html")
-	tmpl, err := template.ParseFiles(tmplPath)
+	tmpl, err := template.New("export.html").Parse(exportHTMLTemplate)
 	if err != nil {
 		return fmt.Errorf("parse HTML template: %w", err)
 	}
 
 	return tmpl.Execute(w, data)
+}
+
+// marshalEventsJSON sérialise les événements en JSON sûr pour injection dans
+// un <script>. En plus de l'échappement HTML fourni par json.Marshal
+// (<, >, &, U+2028, U+2029), on neutralise explicitement les séquences
+// capables de fermer le bloc script (</script> quelle que soit la casse) ou
+// d'ouvrir un commentaire HTML (<!--), au cas où l'échappement serait un
+// jour désactivé. Les remplacements sont des échappements JSON/JS valides :
+// la valeur d'origine est préservée à la lecture.
+func marshalEventsJSON(v any) (template.JS, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	s := string(raw)
+	s = scriptBreakoutRegexp.ReplaceAllString(s, `<\/script`)
+	s = strings.ReplaceAll(s, "<!--", `\u003C!--`)
+	return template.JS(s), nil
 }
 
 // Close ferme la connexion à la base de données.

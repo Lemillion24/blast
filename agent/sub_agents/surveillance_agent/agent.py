@@ -30,37 +30,48 @@ class SurveillanceAgent(BaseSubAgent):
         disk = data.get("disk_percent", 0)
 
         if cpu > 90:
-            insights.append({
-                "type": "cpu_spike",
-                "severity": "critical" if cpu > 95 else "high",
-                "value": cpu,
-                "detail": f"CPU à {cpu:.1f}%",
-            })
+            insights.append(
+                {
+                    "type": "cpu_spike",
+                    "severity": "critical" if cpu > 95 else "high",
+                    "value": cpu,
+                    "detail": f"CPU à {cpu:.1f}%",
+                }
+            )
         if mem > 90:
-            insights.append({
-                "type": "memory_pressure",
-                "severity": "critical" if mem > 95 else "high",
-                "value": mem,
-                "detail": f"Mémoire à {mem:.1f}%",
-            })
+            insights.append(
+                {
+                    "type": "memory_pressure",
+                    "severity": "critical" if mem > 95 else "high",
+                    "value": mem,
+                    "detail": f"Mémoire à {mem:.1f}%",
+                }
+            )
         if disk > 95:
-            insights.append({
-                "type": "disk_full",
-                "severity": "high",
-                "value": disk,
-                "detail": f"Disque à {disk:.1f}%",
-            })
+            insights.append(
+                {
+                    "type": "disk_full",
+                    "severity": "high",
+                    "value": disk,
+                    "detail": f"Disque à {disk:.1f}%",
+                }
+            )
 
         top = data.get("top_processes", [])
         for proc in top[:5]:
             if proc.get("cpu_percent", 0) > 50:
-                insights.append({
-                    "type": "high_cpu_process",
-                    "severity": "warning",
-                    "pid": proc.get("pid"),
-                    "name": proc.get("name"),
-                    "detail": f"{proc.get('name')} PID {proc.get('pid')} CPU à {proc.get('cpu_percent'):.1f}%",
-                })
+                insights.append(
+                    {
+                        "type": "high_cpu_process",
+                        "severity": "warning",
+                        "pid": proc.get("pid"),
+                        "name": proc.get("name"),
+                        "detail": (
+                            f"{proc.get('name')} PID {proc.get('pid')} CPU à "
+                            f"{proc.get('cpu_percent'):.1f}%"
+                        ),
+                    }
+                )
 
         return insights
 

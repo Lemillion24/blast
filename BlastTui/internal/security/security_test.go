@@ -1,6 +1,8 @@
 package security
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -77,7 +79,7 @@ func TestHasNestedQuantifiers(t *testing.T) {
 		{`(a|b)+`, true},
 		{`bash|sh|zsh`, false},
 		{`\.(exe|com|bat)`, false},
-		{`((a)+)`, false},  // outer group not quantified → not nested
+		{`((a)+)`, false}, // outer group not quantified → not nested
 		{`a+`, false},
 		{`(a)`, false},
 	}
@@ -159,6 +161,70 @@ func TestCompileRule_ReDoSRejection(t *testing.T) {
 	_, err := compileRule(br)
 	if err == nil {
 		t.Error("compileRule should reject ReDoS patterns")
+	}
+}
+
+func TestCompileRuleRejectsUnknownAndInvalidConditions(t *testing.T) {
+	tests := []BehaviorRule{
+		{Name: "unknown", Severity: "high", Conditions: map[string]string{"typo": "true"}},
+		{Name: "boolean", Severity: "high", Conditions: map[string]string{"file_hidden": "yes"}},
+		{Name: "port", Severity: "high", Conditions: map[string]string{"connection_port_not_in": "99999"}},
+		{Name: "mixed", Severity: "high", Conditions: map[string]string{
+			"file_hidden": "true", "process_name": "bash",
+		}},
+	}
+	for _, rule := range tests {
+		t.Run(rule.Name, func(t *testing.T) {
+			if _, err := compileRule(rule); err == nil {
+				t.Fatalf("compileRule(%q) accepted invalid conditions", rule.Name)
+			}
+		})
+	}
+}
+
+func TestNetworkOnlyRuleNeverMatchesFile(t *testing.T) {
+	rule, err := compileRule(BehaviorRule{
+		Name:     "reverse_shell",
+		Severity: "critical",
+		Conditions: map[string]string{
+			"process_name":            "bash|sh",
+			"has_outbound_connection": "true",
+			"connection_port_not_in":  "80,443",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "sample")
+	if err := os.WriteFile(path, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if matchBehaviorRule(rule, path, info) {
+		t.Fatal("network-only rule matched a file")
+	}
+}
+
+func TestBooleanFalseConditionIsEnforced(t *testing.T) {
+	rule, err := compileRule(BehaviorRule{
+		Name:       "visible_file",
+		Severity:   "low",
+		Conditions: map[string]string{"file_hidden": "false"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	hidden := filepath.Join(dir, ".hidden")
+	if err := os.WriteFile(hidden, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(hidden)
+	if matchBehaviorRule(rule, hidden, info) {
+		t.Fatal("file_hidden=false matched a hidden file")
 	}
 }
 

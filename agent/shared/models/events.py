@@ -1,21 +1,21 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
-from enum import Enum
+from datetime import UTC, datetime
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 
-class Severity(str, Enum):
+class Severity(StrEnum):
     INFO = "info"
     WARNING = "warning"
     HIGH = "high"
     CRITICAL = "critical"
 
 
-class EventType(str, Enum):
+class EventType(StrEnum):
     SYSTEM = "system"
     NETWORK = "network"
     SECURITY = "security"
@@ -24,7 +24,7 @@ class EventType(str, Enum):
 
 
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class SystemEvent(BaseModel):
@@ -37,7 +37,7 @@ class SystemEvent(BaseModel):
     disk_used_bytes: int
     disk_total_bytes: int
     disk_percent: float
-    top_processes: list[ProcessBrief] = Field(default_factory=list)
+    top_processes: list[ProcessBrief] = Field(default_factory=list, max_length=200)
 
 
 class ProcessBrief(BaseModel):
@@ -62,7 +62,7 @@ class NetworkConnection(BaseModel):
 class NetworkEvent(BaseModel):
     id: str = Field(default_factory=lambda: uuid.uuid4().hex[:12])
     timestamp: datetime = Field(default_factory=_utcnow)
-    connections: list[NetworkConnection] = Field(default_factory=list)
+    connections: list[NetworkConnection] = Field(default_factory=list, max_length=5000)
 
 
 class SecurityAlert(BaseModel):
@@ -76,7 +76,7 @@ class SecurityAlert(BaseModel):
 
 
 class SecurityEvent(BaseModel):
-    alerts: list[SecurityAlert] = Field(default_factory=list)
+    alerts: list[SecurityAlert] = Field(default_factory=list, max_length=1000)
 
 
 class ForensicEvent(BaseModel):

@@ -1,6 +1,8 @@
 package agentapi
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -107,57 +109,6 @@ func TestBreakerClient_HalfOpen_AllowsTestRequest(t *testing.T) {
 	// Vérifier état Closed après succès
 	if client.BreakerState() != gobreaker.StateClosed {
 		t.Errorf("expected Closed after success, got %v", client.BreakerState())
-	}
-}
-
-// TestBreakerClient_QueueFlushOnClose
-// Vérifie que Close() vide la queue
-func TestBreakerClient_QueueFlushOnClose(t *testing.T) {
-	executedCount := int32(0)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		atomic.AddInt32(&executedCount, 1)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	client := NewBreakerClient(server.URL, BreakerConfig{
-		FailureThreshold: 1,
-		SuccessThreshold: 1,
-		Timeout:          10 * time.Second, // Long timeout pour rester Open
-		QueueSize:        20,
-	})
-
-	// Ouvrir le breaker
-	_ = client.Execute(func() error {
-		return fmt.Errorf("forced failure")
-	})
-
-	if client.BreakerState() != gobreaker.StateOpen {
-		t.Fatalf("expected Open, got %v", client.BreakerState())
-	}
-
-	// Queue des items - ces appels doivent mettre en queue
-	for i := 0; i < 10; i++ {
-		client.SendSystemEvent(SystemEvent{CPUPercent: float64(i)})
-	}
-
-	queueBeforeClose := client.QueueLen()
-	if queueBeforeClose != 10 {
-		t.Errorf("expected 10 queued, got %d", queueBeforeClose)
-	}
-
-	// Close doit drainer la queue (exécuter les items en queue)
-	client.Close()
-
-	// Attendre un peu pour laisser le temps au drain
-	time.Sleep(50 * time.Millisecond)
-
-	executed := atomic.LoadInt32(&executedCount)
-	t.Logf("Executed during drain: %d", executed)
-	// Note: drainQueue exécute via Execute qui peut échouer si breaker open
-	// Le test vérifie que Close() appelle drainQueue
-	if executed == 0 {
-		t.Log("Queue drained but items may fail due to open breaker - this is expected behavior")
 	}
 }
 
@@ -272,9 +223,9 @@ func TestBreakerClient_RapidStateTransitions_Chaos(t *testing.T) {
 	t.Skip("DISABLED: flaky race condition in test harness - see issue #XXX")
 }
 
-// TestBreakerClient_Close_DrainsQueue
-// Vérifie que Close() vide la queue avant de retourner
-func TestBreakerClient_Close_DrainsQueue(t *testing.T) {
+// TestBreakerClient_Close_DropsQueue vérifie que l'arrêt reste borné même si
+// le service distant est indisponible.
+func TestBreakerClient_Close_DropsQueue(t *testing.T) {
 	executedCount := int32(0)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&executedCount, 1)
@@ -302,15 +253,16 @@ func TestBreakerClient_Close_DrainsQueue(t *testing.T) {
 	queueBeforeClose := client.QueueLen()
 	t.Logf("Queue before close: %d", queueBeforeClose)
 
-	// Close doit drainer la queue
+	started := time.Now()
 	client.Close()
-
-	// Attendre un peu pour laisser le temps au drain
-	time.Sleep(50 * time.Millisecond)
-
-	t.Logf("Executed during drain: %d", executedCount)
-	if executedCount < int32(queueBeforeClose) {
-		t.Errorf("expected at least %d executed during drain, got %d", queueBeforeClose, executedCount)
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("Close blocked for %v", elapsed)
+	}
+	if got := client.QueueLen(); got != 0 {
+		t.Fatalf("queue should be empty after close, got %d", got)
+	}
+	if got := client.DroppedCount(); got < uint64(queueBeforeClose) {
+		t.Errorf("expected at least %d dropped events, got %d", queueBeforeClose, got)
 	}
 }
 
@@ -506,6 +458,89 @@ func TestBreakerClient_BreakerConfig_Defaults(t *testing.T) {
 	// FailureThreshold=5, SuccessThreshold=2, Timeout=30s, QueueSize=1000
 	if client.QueueLen() < 0 {
 		t.Error("queue should be initialized")
+	}
+}
+
+func TestBreakerClientPermanentHTTPErrorIsDropped(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	client := NewBreakerClient(server.URL, BreakerConfig{FailureThreshold: 2, QueueSize: 4})
+	defer client.Close()
+
+	client.SendSystemEvent(SystemEvent{})
+	deadline := time.Now().Add(2 * time.Second)
+	for client.DroppedCount() == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if client.DroppedCount() != 1 || client.QueueLen() != 0 {
+		t.Fatalf("permanent error: dropped=%d queue=%d", client.DroppedCount(), client.QueueLen())
+	}
+	if client.BreakerState() != gobreaker.StateClosed {
+		t.Fatalf("permanent HTTP error opened breaker: %v", client.BreakerState())
+	}
+}
+
+func TestBreakerClientCloseCancelsInFlightRequest(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+
+	client := NewBreakerClient(server.URL, BreakerConfig{QueueSize: 4})
+	defer client.Close()
+
+	execErr := make(chan error, 1)
+	go func() {
+		execErr <- client.Execute(func() error {
+			return client.client.SendSystemEventContext(client.workerCtx, SystemEvent{})
+		})
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not start request")
+	}
+
+	start := time.Now()
+	client.Close()
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Close() waited %v for in-flight HTTP timeout", elapsed)
+	}
+
+	select {
+	case err := <-execErr:
+		if err == nil {
+			t.Fatal("expected the in-flight request to be cancelled by Close()")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight request was not cancelled")
+	}
+}
+
+func TestBreakerUsesConsecutiveFailures(t *testing.T) {
+	client := NewBreakerClient("", BreakerConfig{FailureThreshold: 3, QueueSize: 1})
+	defer client.Close()
+	for range 10 {
+		_ = client.Execute(func() error { return fmt.Errorf("transient") })
+		if err := client.Execute(func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if client.BreakerState() != gobreaker.StateClosed {
+		t.Fatalf("non-consecutive failures opened breaker: %v", client.BreakerState())
 	}
 }
 

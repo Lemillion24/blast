@@ -2,7 +2,8 @@
 
 > **B**ehavior & **L**ive **A**udit **S**ecurity **T**ool
 
-Monorepo de monitoring système orienté sécurité avec **agent IA multi-LLM**.
+Monorepo de monitoring système orienté sécurité avec TUI Go, stockage forensic
+SQLite et agent analytique multi-LLM optionnel.
 
 ## Architecture 3 couches
 
@@ -13,13 +14,13 @@ Monorepo de monitoring système orienté sécurité avec **agent IA multi-LLM**.
 │  Envoie les événements à l'agent via agentapi.Client             │
 ├──────────────────────────────────────────────────────────────────┤
 │  🧠  CERVEAU ANALYTIQUE (agent/)                                │
-│  Orchestrateur + 5 sub-agents spécialisés                       │
+│  Orchestrateur + 5 analyseurs heuristiques spécialisés          │
 │  LLM-agnostique : GPT-4o, Claude, Ollama, OpenRouter            │
 │  Analyse différentielle de l'arbre des processus                │
 ├──────────────────────────────────────────────────────────────────┤
 │  🔬  SONDEURS BAS NIVEAU (BlastTui/internal/ + probes/)         │
 │  monitor, network, security (Go) — collecte brute               │
-│  process_monitor, memory_scanner (C++) — bas niveau             │
+│  probes C++ réservées pour une phase ultérieure                 │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -50,6 +51,7 @@ blast/
 ├── Makefile                      # build, test, lint, dev
 ├── docker-compose.yml            # Redis + Ollama
 ├── .env.example                  # Configuration LLM
+├── docs/api/agent-v1.md           # Contrat HTTP de l'agent
 └── scripts/dev.sh                # Lancement tout-en-un
 ```
 
@@ -60,16 +62,20 @@ blast/
 git clone https://github.com/Lemillion24/blast.git
 cd blast
 
-# 2. Lancer l'agent IA
-source agent/.venv/bin/activate
-pip install -r agent/requirements.txt  # ou : uv sync
-PYTHONPATH="$PWD" python3 -m uvicorn agent.api.server:app --host 0.0.0.0 --port 8080
+# 2. Installer l'agent (Python 3.13+ et uv requis)
+cp .env.example .env
+# Renseigner au minimum BLAST_API_KEY et le fournisseur LLM dans .env
+make agent
 
-# 3. Lancer la TUI (autre terminal)
-cd BlastTui && go run ./cmd/blast/
+# 3. Lancer l'agent, lié uniquement à localhost
+cd agent
+.venv/bin/python -m uvicorn api.server:app --host 127.0.0.1 --port 8080
 
-# 4. Ou tout en un
-./scripts/dev.sh
+# 4. Lancer la TUI (autre terminal)
+cd ../BlastTui && go run ./cmd/blast/
+
+# Ou tout en un depuis la racine
+make dev
 ```
 
 ## Agents d'analyse
@@ -97,8 +103,9 @@ cd BlastTui && go run ./cmd/blast/
 - ✅ **Phase 2** — Réseau sans capture
 - ✅ **Phase 3** — Sécurité YARA + règles YAML
 - ✅ **Phase 4** — Agent IA (API, LLM, orchestrateur, sub-agents)
-- 🔄 **Phase 5** — Capture réseau + Daemon
-- ⏳ **Phase 6** — Forensic, tests, Windows
+- ✅ **Phase 5** — Daemon, santé HTTP et collecte persistante
+- ✅ **Phase 6** — SQLite, exports JSON/CSV/STIX/HTML et tests de base
+- ⏳ **Plus tard** — Capture paquet, probes C++ et support Windows
 
 ## Licence
 

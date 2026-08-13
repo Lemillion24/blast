@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC
 
 from agent.shared.models.events import (
-    SystemEvent,
+    EnrichedAlert,
+    ForensicEvent,
     NetworkEvent,
     SecurityAlert,
     SecurityEvent,
-    ForensicEvent,
-    EnrichedAlert,
     Severity,
+    SystemEvent,
 )
 
 
@@ -25,7 +25,7 @@ class TestSystemEvent:
             disk_percent=50.0,
         )
         assert event.timestamp.tzinfo is not None
-        assert event.timestamp.tzinfo == timezone.utc
+        assert event.timestamp.tzinfo == UTC
 
     def test_id_is_generated(self):
         event = SystemEvent(
@@ -55,7 +55,7 @@ class TestSystemEvent:
 class TestNetworkEvent:
     def test_timestamp_is_utc(self):
         event = NetworkEvent(connections=[])
-        assert event.timestamp.tzinfo == timezone.utc
+        assert event.timestamp.tzinfo == UTC
 
 
 class TestSecurityAlert:
@@ -67,7 +67,7 @@ class TestSecurityAlert:
             detail="test alert",
             source="test",
         )
-        assert alert.timestamp.tzinfo == timezone.utc
+        assert alert.timestamp.tzinfo == UTC
 
     def test_severity_enum(self):
         alert = SecurityAlert(
@@ -95,7 +95,7 @@ class TestForensicEvent:
             detail="test event",
             severity="high",
         )
-        assert event.timestamp.tzinfo == timezone.utc
+        assert event.timestamp.tzinfo == UTC
 
 
 class TestEnrichedAlert:
@@ -109,7 +109,7 @@ class TestEnrichedAlert:
             reasoning="test reasoning",
             suggested_action="none",
         )
-        assert alert.timestamp.tzinfo == timezone.utc
+        assert alert.timestamp.tzinfo == UTC
 
     def test_confidence_range(self):
         """Vérifie que la validation de plage Pydantic fonctionne."""

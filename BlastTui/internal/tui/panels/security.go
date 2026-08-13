@@ -15,18 +15,25 @@ import (
 // SecurityPanel affiche les alertes YARA, règles actives et processus suspects.
 type SecurityPanel struct {
 	PanelBase
-	alerts    []security.Alert
-	rules     []security.Rule
-	scanState string // "idle" | "scanning" | "done"
+	alerts           []security.Alert
+	rules            []security.Rule
+	scanState        string // "idle" | "scanning" | "done"
+	scanner          *security.Scanner
+	quickScanTargets []string
+	lastError        string
 }
 
-func NewSecurityPanel() SecurityPanel {
-	return SecurityPanel{scanState: "idle"}
+func NewSecurityPanel(scanner *security.Scanner, quickScanTargets []string) SecurityPanel {
+	return SecurityPanel{
+		scanState:        "idle",
+		scanner:          scanner,
+		quickScanTargets: append([]string(nil), quickScanTargets...),
+	}
 }
 
 // Init implémente PanelModel.Init
 func (s SecurityPanel) Init() tea.Cmd {
-	return security.LoadRulesCmd()
+	return security.LoadRulesForScannerCmd(s.scanner)
 }
 
 // Update implémente PanelModel.Update
@@ -36,17 +43,31 @@ func (s SecurityPanel) Update(teaMsg tea.Msg) (tea.Model, tea.Cmd) {
 		s.rules = []security.Rule(msg)
 	case msg.ScanResultMsg:
 		s.scanState = "done"
+		s.lastError = ""
 		for _, a := range msg {
 			s.alerts = append([]security.Alert{a}, s.alerts...)
 		}
 		if len(s.alerts) > 100 {
 			s.alerts = s.alerts[:100]
 		}
+	case msg.SecurityErrorMsg:
+		s.scanState = "error"
+		s.lastError = msg.Operation + ": " + msg.Error
+	case msg.ConfigChangedMsg:
+		if msg.Config != nil {
+			s.scanner = security.NewScanner(msg.Config.Security.RulesDir, &msg.Config.Yara)
+			s.quickScanTargets = append(
+				[]string(nil), msg.Config.Security.QuickScanTargets...,
+			)
+			return s, security.LoadRulesForScannerCmd(s.scanner)
+		}
 	case msg.KeyMsg:
 		switch msg.String() {
 		case "s":
 			s.scanState = "scanning"
-			return s, security.QuickScanCmd()
+			return s, security.QuickScanTargetsCmd(s.scanner, s.quickScanTargets)
+		case "r":
+			return s, security.LoadRulesForScannerCmd(s.scanner)
 		}
 	}
 	return s, nil
@@ -81,7 +102,11 @@ func (s SecurityPanel) View() string {
 		alertRows = append(alertRows, styles.TextMuted.Render("  Aucune alerte"))
 	}
 
-	hint := styles.TextMuted.Render("[s] Scan rapide  [r] Recharger règles  [k] Kill processus sélectionné")
+	hint := styles.TextMuted.Render("[s] Scan rapide  [r] Recharger règles")
+	status := ""
+	if s.lastError != "" {
+		status = styles.AlertCritical.Render("Erreur : " + truncate(s.lastError, 100))
+	}
 
 	return styles.PanelBorder.Render(
 		lipgloss.JoinVertical(lipgloss.Left,
@@ -92,16 +117,13 @@ func (s SecurityPanel) View() string {
 			alertsTitle,
 			strings.Join(alertRows, "\n"),
 			"",
+			status,
 			hint,
 		),
 	)
 }
 
 // SetSize implémente PanelModel.SetSize
-func (s SecurityPanel) SetSize(width, height int) {
-	// SecurityPanel n'a pas besoin de taille spécifique pour l'instant
-}
-
 // MessageType implémente PanelModel.MessageType
 func (s SecurityPanel) MessageType() msg.MessageType {
 	return msg.MsgTypeSecurity

@@ -34,9 +34,7 @@ type AgentPanel struct {
 
 	messages []chatMessage
 	inputBuf string
-
-	width  int
-	height int
+	seenIDs  map[string]bool
 }
 
 type chatMessage struct {
@@ -55,6 +53,7 @@ func NewAgentPanel() AgentPanel {
 				Time:    time.Now().Format("15:04:05"),
 			},
 		},
+		seenIDs: make(map[string]bool),
 	}
 }
 
@@ -83,10 +82,32 @@ func (a AgentPanel) Update(m tea.Msg) (tea.Model, tea.Cmd) {
 		return a, nil
 
 	case msg.AgentAlertsMsg:
-		// Les alertes enrichies n'apparaissent plus dans le chat
+		if len(a.seenIDs) > 5000 {
+			a.seenIDs = make(map[string]bool)
+		}
+		for _, alert := range m {
+			if a.seenIDs[alert.ID] {
+				continue
+			}
+			a.seenIDs[alert.ID] = true
+			content := alert.Detail
+			if alert.Reasoning != "" {
+				content += "\n" + alert.Reasoning
+			}
+			if alert.SuggestedAction != "" {
+				content += "\n\n→ " + alert.SuggestedAction
+			}
+			meta := fmt.Sprintf("alerte %s | %s | conf %.2f",
+				alert.Severity, alert.Title, alert.Confidence)
+			a.addMsg("assistant", content, meta)
+		}
 		return a, nil
 
 	case msg.AgentAnalyzeResultMsg:
+		if m.Error != "" {
+			a.addMsg("assistant", "Analyse indisponible : "+m.Error, "erreur agent")
+			return a, nil
+		}
 		r := m.Response
 		meta := ""
 		if r != nil {
@@ -163,12 +184,6 @@ func (a AgentPanel) View() string {
 	)
 
 	return styles.PanelBorder.Width(a.width).Render(inner)
-}
-
-// SetSize implémente PanelModel.SetSize
-func (a AgentPanel) SetSize(width, height int) {
-	a.width = width
-	a.height = height
 }
 
 // MessageType implémente PanelModel.MessageType

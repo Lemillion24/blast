@@ -1,9 +1,8 @@
 from typing import Any
 
-import httpx
 from ollama import AsyncClient
 
-from agent.llm.base import LLMClient, LLMConfig, LLMResponse
+from agent.llm.base import LLMClient, LLMConfig, LLMResponse, build_security_prompts
 
 
 class OllamaClient(LLMClient):
@@ -15,7 +14,6 @@ class OllamaClient(LLMClient):
             )
         super().__init__(config)
         self._client: AsyncClient | None = None
-        self._available: bool | None = None
 
     @property
     def name(self) -> str:
@@ -23,18 +21,16 @@ class OllamaClient(LLMClient):
 
     @property
     def is_available(self) -> bool:
-        if self._available is not None:
-            return self._available
-        try:
-            resp = httpx.get(f"{self.config.base_url}/api/tags", timeout=2)
-            self._available = resp.status_code == 200
-        except Exception:
-            self._available = False
-        return self._available
+        # Une propriété synchrone ne doit jamais effectuer d'I/O dans la boucle
+        # FastAPI. La joignabilité réelle est vérifiée lors de l'appel async.
+        return bool(self.config.base_url and self.config.model)
 
     def _ensure_client(self) -> AsyncClient:
         if self._client is None:
-            self._client = AsyncClient(host=self.config.base_url)
+            self._client = AsyncClient(
+                host=self.config.base_url,
+                timeout=self.config.timeout,
+            )
         return self._client
 
     async def chat(self, system_prompt: str, user_prompt: str) -> LLMResponse:
@@ -56,11 +52,5 @@ class OllamaClient(LLMClient):
     async def analyze(
         self, context: str, data: dict[str, Any], instruction: str = ""
     ) -> LLMResponse:
-        system = (
-            f"Tu es un expert en sécurité systèmes et détection de malwares. {context}\n"
-            f"Analyse les données fournies et détecte les anomalies, comportements suspects "
-            f"et menaces potentielles. Réponds en JSON structuré avec les champs : "
-            f"threat_level, confidence, reasoning, suggested_action."
-        )
-        user = f"Instruction: {instruction}\n\nDonnées:\n{data}"
+        system, user = build_security_prompts(context, data, instruction)
         return await self.chat(system, user)

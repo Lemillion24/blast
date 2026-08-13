@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -32,16 +33,28 @@ type Connection struct {
 // ListConnections lit /proc/net/tcp (et tcp6) et corrèle avec /proc/[pid]/fd.
 // C'est l'approche sans libpcap — fonctionne sans privilèges root.
 func ListConnections() ([]Connection, error) {
+	return ListConnectionsWithOptions(true)
+}
+
+// ListConnectionsWithOptions permet de désactiver la résolution DNS coûteuse.
+func ListConnectionsWithOptions(resolveDNS bool) ([]Connection, error) {
 	var conns []Connection
-
-	tcpConns, err := parseProcNetTCP("/proc/net/tcp")
-	if err == nil {
-		conns = append(conns, tcpConns...)
-	}
-
-	tcp6Conns, err := parseProcNetTCP("/proc/net/tcp6")
-	if err == nil {
-		conns = append(conns, tcp6Conns...)
+	var parseErrors []error
+	for _, source := range []struct {
+		path     string
+		protocol string
+	}{
+		{path: "/proc/net/tcp", protocol: "tcp"},
+		{path: "/proc/net/tcp6", protocol: "tcp"},
+		{path: "/proc/net/udp", protocol: "udp"},
+		{path: "/proc/net/udp6", protocol: "udp"},
+	} {
+		parsed, err := parseProcNet(source.path, source.protocol)
+		if err != nil {
+			parseErrors = append(parseErrors, fmt.Errorf("parse %s: %w", source.path, err))
+			continue
+		}
+		conns = append(conns, parsed...)
 	}
 
 	// Construire la map inode → PID (avec cache)
@@ -54,14 +67,20 @@ func ListConnections() ([]Connection, error) {
 				conns[i].ProcessName = inodeName[inode]
 			}
 		}
-		conns[i].Hostname = resolveHostname(conns[i].RemoteAddr)
+	}
+	if resolveDNS {
+		resolveHostnames(conns)
 	}
 
-	return conns, nil
+	return conns, errors.Join(parseErrors...)
 }
 
 // parseProcNetTCP lit et parse /proc/net/tcp ou /proc/net/tcp6.
 func parseProcNetTCP(path string) ([]Connection, error) {
+	return parseProcNet(path, "tcp")
+}
+
+func parseProcNet(path, protocol string) ([]Connection, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -91,9 +110,12 @@ func parseProcNetTCP(path string) ([]Connection, error) {
 			LocalAddr:  localAddr,
 			RemoteAddr: remoteAddr,
 			State:      state,
-			Protocol:   "tcp",
+			Protocol:   protocol,
 			Inode:      inode,
 		})
+	}
+	if err := scanner.Err(); err != nil {
+		return conns, fmt.Errorf("read %s: %w", path, err)
 	}
 	return conns, nil
 }
@@ -239,17 +261,52 @@ func extractInode(c Connection) (string, bool) {
 var dnsCache = struct {
 	sync.Mutex
 	entries map[string]dnsCacheEntry
-}{entries: make(map[string]dnsCacheEntry)}
+	ttl     time.Duration
+}{entries: make(map[string]dnsCacheEntry), ttl: 5 * time.Minute}
 
 type dnsCacheEntry struct {
 	hostname string
 	expires  time.Time
 }
 
-const dnsCacheTTL = 5 * time.Minute
-
 // dnsLookupTimeout est le timeout pour les résolutions DNS inverses.
 const dnsLookupTimeout = 3 * time.Second
+
+// SetDNSCacheTTL applique le TTL de configuration aux futures résolutions.
+func SetDNSCacheTTL(ttl time.Duration) {
+	if ttl <= 0 {
+		ttl = 5 * time.Minute
+	}
+	dnsCache.Lock()
+	dnsCache.ttl = ttl
+	dnsCache.Unlock()
+}
+
+// resolveHostnames parallélise les recherches avec au plus huit workers.
+func resolveHostnames(conns []Connection) {
+	jobs := make(chan int)
+	workerCount := min(8, len(conns))
+	if workerCount == 0 {
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(workerCount)
+	for range workerCount {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if conns[i].State == "ESTABLISHED" {
+					conns[i].Hostname = resolveHostname(conns[i].RemoteAddr)
+				}
+			}
+		}()
+	}
+	for i := range conns {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+}
 
 // resolveHostname fait une résolution DNS inverse avec cache thread-safe et timeout.
 // Le Mutex unique élimine la race TOCTOU de l'ancien pattern RLock/RUnlock/Lock.
@@ -281,7 +338,8 @@ func resolveHostname(addr string) string {
 
 	// Stocker en cache — un seul writer peut gagner, les doublons sont bénins
 	dnsCache.Lock()
-	dnsCache.entries[host] = dnsCacheEntry{hostname: hostname, expires: time.Now().Add(dnsCacheTTL)}
+	ttl := dnsCache.ttl
+	dnsCache.entries[host] = dnsCacheEntry{hostname: hostname, expires: time.Now().Add(ttl)}
 	dnsCache.Unlock()
 
 	return hostname

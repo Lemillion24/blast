@@ -3,7 +3,9 @@
 package monitor
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"sort"
 
 	"github.com/shirou/gopsutil/v4/cpu"
@@ -35,12 +37,31 @@ type ProcessInfo struct {
 // Collect effectue une collecte complète des métriques système.
 // C'est la fonction centrale appelée à chaque tick du TUI.
 func Collect() (SystemStats, error) {
+	return CollectWithOptions("/", 15)
+}
+
+// CollectWithOptions collecte les métriques en respectant la configuration runtime.
+func CollectWithOptions(diskPath string, topN int) (SystemStats, error) {
 	stats := SystemStats{}
+	var collectionErrors []error
+	if diskPath == "" {
+		diskPath = "/"
+	}
+	if topN <= 0 {
+		topN = 15
+	}
+	if topN > 100 {
+		topN = 100
+	}
 
 	// CPU global (moyenne sur tous les cœurs)
 	cpuPcts, err := cpu.Percent(0, false)
 	if err == nil && len(cpuPcts) > 0 {
 		stats.CPUPercent = cpuPcts[0]
+	} else if err != nil {
+		collectionErrors = append(collectionErrors, fmt.Errorf("collect CPU: %w", err))
+	} else {
+		collectionErrors = append(collectionErrors, fmt.Errorf("collect CPU: no samples"))
 	}
 
 	// Mémoire RAM
@@ -48,19 +69,26 @@ func Collect() (SystemStats, error) {
 	if err == nil {
 		stats.MemUsed = vmStat.Used
 		stats.MemTotal = vmStat.Total
+	} else {
+		collectionErrors = append(collectionErrors, fmt.Errorf("collect memory: %w", err))
 	}
 
 	// Disque (partition racine)
-	diskStat, err := disk.Usage("/")
+	diskStat, err := disk.Usage(diskPath)
 	if err == nil {
 		stats.DiskUsed = diskStat.Used
 		stats.DiskTotal = diskStat.Total
+	} else {
+		collectionErrors = append(collectionErrors, fmt.Errorf("collect disk %s: %w", diskPath, err))
 	}
 
 	// Top processus par CPU
-	stats.TopProcesses, _ = topProcesses(15)
+	stats.TopProcesses, err = topProcesses(topN)
+	if err != nil {
+		collectionErrors = append(collectionErrors, fmt.Errorf("collect processes: %w", err))
+	}
 
-	return stats, nil
+	return stats, errors.Join(collectionErrors...)
 }
 
 // topProcesses retourne les N processus les plus gourmands en CPU.
@@ -75,17 +103,9 @@ func topProcesses(n int) ([]ProcessInfo, error) {
 		name, _ := p.Name()
 		cpuPct, _ := p.CPUPercent()
 		memInfo, _ := p.MemoryInfo()
-		user, _ := p.Username()
-		statusSlice, _ := p.Status()
-
 		rss := uint64(0)
 		if memInfo != nil {
 			rss = memInfo.RSS
-		}
-
-		statusStr := "?"
-		if len(statusSlice) > 0 {
-			statusStr = statusSlice[0]
 		}
 
 		infos = append(infos, ProcessInfo{
@@ -93,8 +113,6 @@ func topProcesses(n int) ([]ProcessInfo, error) {
 			Name:       name,
 			CPUPercent: cpuPct,
 			MemRSS:     rss,
-			Username:   user,
-			Status:     statusStr,
 		})
 	}
 
@@ -106,15 +124,29 @@ func topProcesses(n int) ([]ProcessInfo, error) {
 	if n > len(infos) {
 		n = len(infos)
 	}
-	return infos[:n], nil
+	infos = infos[:n]
+	// Les métadonnées coûteuses ne sont récupérées que pour les processus retenus.
+	for i := range infos {
+		p, err := process.NewProcess(infos[i].PID)
+		if err != nil {
+			continue
+		}
+		infos[i].Username, _ = p.Username()
+		status, _ := p.Status()
+		infos[i].Status = "?"
+		if len(status) > 0 {
+			infos[i].Status = status[0]
+		}
+	}
+	return infos, nil
 }
 
 // protectedPIDs sont des PID système critiques qui ne doivent jamais être kill/suspend.
 var protectedPIDs = map[int32]bool{
-	1:   true, // init/systemd
-	2:   true, // kthreadd
-	0:   true, // swapper
-	-1:  true, // invalid
+	1:  true, // init/systemd
+	2:  true, // kthreadd
+	0:  true, // swapper
+	-1: true, // invalid
 }
 
 // protectedProcessNames sont des processus système protégés par nom.
@@ -129,14 +161,22 @@ func checkProcessSafe(p *process.Process) error {
 	if protectedPIDs[pid] {
 		return fmt.Errorf("kill/suspend refused: PID %d is a protected system process", pid)
 	}
-	name, _ := p.Name()
+	if pid == int32(os.Getpid()) || pid == int32(os.Getppid()) {
+		return fmt.Errorf("kill/suspend refused: PID %d belongs to BLAST or its parent", pid)
+	}
+	name, err := p.Name()
+	if err != nil {
+		return fmt.Errorf("kill/suspend refused: inspect process %d name: %w", pid, err)
+	}
 	if protectedProcessNames[name] {
 		return fmt.Errorf("kill/suspend refused: process %q is protected", name)
 	}
-	uids, _ := p.Uids()
-	if len(uids) > 0 && uids[0] == 0 {
-		// Processus root — double vérification
-		if protectedProcessNames[name] {
+	uids, err := p.Uids()
+	if err != nil {
+		return fmt.Errorf("kill/suspend refused: inspect process %d owner: %w", pid, err)
+	}
+	for _, uid := range uids {
+		if uid == 0 {
 			return fmt.Errorf("kill/suspend refused: root process %q is protected", name)
 		}
 	}
@@ -146,31 +186,11 @@ func checkProcessSafe(p *process.Process) error {
 // KillProcess envoie SIGKILL au processus identifié par son PID.
 // Vérifie que le processus n'est pas un processus système protégé.
 func KillProcess(pid int32) error {
-	p, err := process.NewProcess(pid)
-	if err != nil {
-		return fmt.Errorf("kill process %d: creation: %w", pid, err)
-	}
-	if err := checkProcessSafe(p); err != nil {
-		return err
-	}
-	if err := p.Kill(); err != nil {
-		return fmt.Errorf("kill process %d: kill: %w", pid, err)
-	}
-	return nil
+	return controlProcess(pid, false)
 }
 
 // SuspendProcess envoie SIGSTOP pour mettre en pause (quarantaine) un processus.
 // Vérifie que le processus n'est pas un processus système protégé.
 func SuspendProcess(pid int32) error {
-	p, err := process.NewProcess(pid)
-	if err != nil {
-		return fmt.Errorf("suspend process %d: creation: %w", pid, err)
-	}
-	if err := checkProcessSafe(p); err != nil {
-		return err
-	}
-	if err := p.Suspend(); err != nil {
-		return fmt.Errorf("suspend process %d: suspend: %w", pid, err)
-	}
-	return nil
+	return controlProcess(pid, true)
 }

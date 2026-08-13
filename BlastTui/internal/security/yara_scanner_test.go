@@ -1,6 +1,7 @@
 package security
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,8 +54,7 @@ func main() {
 
 	output := ` + "`" + output + "`" + `
 	fmt.Print(output)
-	code, _ := strconv.Atoi(os.Getenv("YARA_EXIT_CODE"))
-	os.Exit(code)
+	os.Exit(` + strconv.Itoa(exitCode) + `)
 }
 `
 
@@ -65,12 +65,29 @@ func main() {
 
 	cmd := exec.Command("go", "build", "-o", binPath, mockFile)
 	cmd.Dir = tmpDir
-	cmd.Env = append(os.Environ(), "YARA_EXIT_CODE="+strconv.Itoa(exitCode))
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("build mock yara: %v", err)
 	}
 
 	return tmpDir
+}
+
+func TestYaraScanner_ScanFile_CommandError(t *testing.T) {
+	tmpDir := t.TempDir()
+	mockBinDir := mockYaraBinary(t, "invalid rule", 1)
+	targetFile := filepath.Join(tmpDir, "target.bin")
+	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0o644)
+	_ = os.WriteFile(targetFile, []byte("data"), 0o644)
+
+	scanner := &YaraScanner{
+		rulesDir:         tmpDir,
+		timeout:          5 * time.Second,
+		yaraPath:         filepath.Join(mockBinDir, "yara"),
+		allowedScanRoots: []string{tmpDir},
+	}
+	if _, err := scanner.ScanFile(targetFile); err == nil {
+		t.Fatal("expected a YARA command error for exit status 1")
+	}
 }
 
 // TestNewYaraScanner_Available tests scanner creation and availability check.
@@ -148,16 +165,50 @@ func TestYaraScanner_collectRules_NoRules(t *testing.T) {
 	}
 }
 
+func TestYaraScannerCollectRulesRejectsOptionLikeName(t *testing.T) {
+	tmpDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmpDir, "-include.yar"), []byte("rule x { condition: true }"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := &YaraScanner{rulesDir: tmpDir, timeout: 30 * time.Second}
+	_, err := scanner.collectRules()
+	if !errors.Is(err, ErrInvalidRuleName) {
+		t.Fatalf("collectRules() error = %v, want ErrInvalidRuleName", err)
+	}
+}
+
+func TestYaraScannerCollectRulesRejectsEscapingSymlink(t *testing.T) {
+	tmpDir := t.TempDir()
+	outsideDir := t.TempDir()
+	outsideRule := filepath.Join(outsideDir, "outside.yar")
+	if err := os.WriteFile(outsideRule, []byte("rule x { condition: true }"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideRule, filepath.Join(tmpDir, "linked.yar")); err != nil {
+		t.Fatal(err)
+	}
+
+	scanner := &YaraScanner{rulesDir: tmpDir, timeout: 30 * time.Second}
+	if _, err := scanner.collectRules(); err == nil {
+		t.Fatal("collectRules() accepted a rule symlink escaping rulesDir")
+	}
+}
+
+func TestNewYaraScannerRejectsRelativeConfiguredBinary(t *testing.T) {
+	scanner := NewYaraScanner(t.Name(), time.Second, "yara", []string{t.TempDir()})
+	if scanner.Available() {
+		t.Fatal("relative configured YARA binary must be rejected")
+	}
+}
+
 // TestYaraScanner_ScanFile_Mock tests ScanFile with mock binary.
 func TestYaraScanner_ScanFile_Mock(t *testing.T) {
-	mockOutput := `malware_test /tmp/target.exe
-0x100:$mz: 4D 5A
-Meta: severity=high
-Tags: malware, trojan
+	mockOutput := `malware_test [malware,trojan] [severity="high",description="test, with comma"] target.exe
 `
 
 	tmpDir := t.TempDir()
-	mockBinDir := mockYaraBinary(t, mockOutput, 1)
+	mockBinDir := mockYaraBinary(t, mockOutput, 0)
 
 	targetFile := filepath.Join(tmpDir, "test.exe")
 	_ = os.WriteFile(targetFile, []byte("MZ test content"), 0644)
@@ -196,12 +247,40 @@ Tags: malware, trojan
 	}
 }
 
+func TestParseYaraRealOutputWithRelativeTarget(t *testing.T) {
+	matches := parseYaraTextOutput(
+		`critical_rule [shell,network] [description="reverse, shell",severity="critical"] sample.bin`,
+		"sample.bin",
+	)
+	if len(matches) != 1 {
+		t.Fatalf("parseYaraTextOutput() returned %d matches", len(matches))
+	}
+	if matches[0].Target != "sample.bin" || matches[0].Meta["severity"] != "critical" {
+		t.Fatalf("unexpected match: %+v", matches[0])
+	}
+	if matches[0].Meta["description"] != "reverse, shell" {
+		t.Fatalf("metadata with comma parsed as %q", matches[0].Meta["description"])
+	}
+}
+
+func TestCappedBufferBoundsMemory(t *testing.T) {
+	buffer := &cappedBuffer{max: 8}
+	input := []byte("0123456789abcdef")
+	written, err := buffer.Write(input)
+	if err != nil || written != len(input) {
+		t.Fatalf("Write() = %d, %v", written, err)
+	}
+	if buffer.Len() != 8 || !buffer.Truncated() {
+		t.Fatalf("buffer len=%d truncated=%v", buffer.Len(), buffer.Truncated())
+	}
+}
+
 // TestYaraScanner_ScanFile_NoMatches tests with no matches.
 func TestYaraScanner_ScanFile_NoMatches(t *testing.T) {
 	mockOutput := ``
 
 	tmpDir := t.TempDir()
-	mockBinDir := mockYaraBinary(t, mockOutput, 1)
+	mockBinDir := mockYaraBinary(t, mockOutput, 0)
 
 	targetFile := filepath.Join(tmpDir, "clean.txt")
 	_ = os.WriteFile(targetFile, []byte("clean file"), 0644)
@@ -240,7 +319,7 @@ Tags: tag3
 `
 
 	tmpDir := t.TempDir()
-	mockBinDir := mockYaraBinary(t, mockOutput, 1)
+	mockBinDir := mockYaraBinary(t, mockOutput, 0)
 
 	targetFile := filepath.Join(tmpDir, "target.bin")
 	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
@@ -279,7 +358,7 @@ func TestYaraScanner_ScanFile_DefaultSeverity(t *testing.T) {
 `
 
 	tmpDir := t.TempDir()
-	mockBinDir := mockYaraBinary(t, mockOutput, 1)
+	mockBinDir := mockYaraBinary(t, mockOutput, 0)
 
 	targetFile := filepath.Join(tmpDir, "target.bin")
 	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
@@ -312,7 +391,7 @@ Meta: severity=ultra_critical
 `
 
 	tmpDir := t.TempDir()
-	mockBinDir := mockYaraBinary(t, mockOutput, 1)
+	mockBinDir := mockYaraBinary(t, mockOutput, 0)
 
 	targetFile := filepath.Join(tmpDir, "target.bin")
 	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
@@ -346,7 +425,7 @@ Tags: malware
 `
 
 	tmpDir := t.TempDir()
-	mockBinDir := mockYaraBinary(t, mockOutput, 1)
+	mockBinDir := mockYaraBinary(t, mockOutput, 0)
 
 	targetDir := filepath.Join(tmpDir, "targets")
 	_ = os.WriteFile(filepath.Join(tmpDir, "dummy.yar"), []byte("rule dummy { condition: false }"), 0644)
@@ -390,7 +469,7 @@ func TestYaraScanner_ScanFile_NonBlocking(t *testing.T) {
 `
 
 	tmpDir := t.TempDir()
-	mockBinDir := mockYaraBinary(t, mockOutput, 1)
+	mockBinDir := mockYaraBinary(t, mockOutput, 0)
 	mockYaraPath := filepath.Join(mockBinDir, "yara")
 
 	targetFile := filepath.Join(tmpDir, "target.bin")

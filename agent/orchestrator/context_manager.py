@@ -21,11 +21,27 @@ class ContextManager:
         """Retourne les n événements les plus récents."""
         return list(self.events)[-n:]
 
-    def build_prompt_context(self) -> str:
+    def build_prompt_context(self, max_chars: int = 100_000) -> str:
         """Construit un texte de contexte pour le LLM à partir des événements récents."""
         import json
-        recent = self.get_recent(20)
-        return json.dumps(recent, indent=2, default=str)
+
+        selected: list[dict[str, Any]] = []
+        used = 2
+        for event in reversed(self.get_recent(20)):
+            encoded = json.dumps(event, ensure_ascii=False, default=str)
+            if len(encoded) > max_chars:
+                summary = {
+                    "source": event.get("source", "unknown"),
+                    "truncated": True,
+                }
+                encoded = json.dumps(summary)
+                event = summary
+            if used + len(encoded) + 1 > max_chars:
+                break
+            selected.append(event)
+            used += len(encoded) + 1
+        selected.reverse()
+        return json.dumps(selected, ensure_ascii=False, default=str)
 
     def clear(self) -> None:
         self.events.clear()

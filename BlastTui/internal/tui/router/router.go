@@ -19,23 +19,39 @@ func NewMessageRouter(panels *map[msg.MessageType]panels.PanelModel) *MessageRou
 }
 
 // Route dispatch un message vers le bon panel.
-// Retourne (modèle mis à jour, commande) ou (nil, nil) si message non routé.
-func (r *MessageRouter) Route(m panels.PanelModel, teaMsg tea.Msg) (tea.Model, tea.Cmd) {
-	panels := *r.panels
+// Retourne (panel mis à jour ou nil, type cible, commande).
+//   - Pour un message global : broadcast à tous les panels (stockés en registry),
+//     retourne le panel actif inchangé et targetType=MsgTypeUnknown.
+//   - Pour un message typé : route vers le panel cible, stocke le résultat en
+//     registry, retourne le panel actif inchangé et targetType défini.
+//   - Pour un message inconnu (clavier, etc.) : route vers le panel actif,
+//     retourne le panel mis à jour et targetType=MsgTypeUnknown.
+func (r *MessageRouter) Route(activePanel panels.PanelModel, teaMsg tea.Msg) (panels.PanelModel, msg.MessageType, tea.Cmd) {
+	panelsMap := *r.panels
+
 	// 1. Messages globaux (tous les panels)
 	if r.isGlobal(teaMsg) {
-		return r.broadcastAll(m, teaMsg)
+		cmd := r.broadcastAndStore(teaMsg)
+		return activePanel, msg.MsgTypeUnknown, cmd
 	}
 
 	// 2. Messages typés → panel spécifique
 	if targetType := r.messageTarget(teaMsg); targetType != msg.MsgTypeUnknown {
-		if panel, ok := panels[targetType]; ok {
-			return panel.Update(teaMsg)
+		if panel, ok := panelsMap[targetType]; ok {
+			updated, cmd := panel.Update(teaMsg)
+			if pm, ok := updated.(panels.PanelModel); ok {
+				(*r.panels)[targetType] = pm
+			}
+			return activePanel, targetType, cmd
 		}
 	}
 
 	// 3. Par défaut : panel actif (clavier, etc.)
-	return m.Update(teaMsg)
+	updated, cmd := activePanel.Update(teaMsg)
+	if pm, ok := updated.(panels.PanelModel); ok {
+		return pm, msg.MsgTypeUnknown, cmd
+	}
+	return activePanel, msg.MsgTypeUnknown, cmd
 }
 
 // messageTarget mappe un message concret vers son type de panel cible.
@@ -45,9 +61,9 @@ func (r *MessageRouter) messageTarget(teaMsg tea.Msg) msg.MessageType {
 		return msg.MsgTypeMonitor
 	case msg.ConnectionsMsg:
 		return msg.MsgTypeNetwork
-	case msg.RulesLoadedMsg, msg.ScanResultMsg:
+	case msg.RulesLoadedMsg, msg.ScanResultMsg, msg.SecurityErrorMsg:
 		return msg.MsgTypeSecurity
-	case msg.EventMsg, msg.ExportDoneMsg:
+	case msg.EventMsg, msg.ExportDoneMsg, msg.ForensicEventsLoadedMsg, msg.ForensicPersistResultMsg:
 		return msg.MsgTypeForensic
 	case msg.LogLineMsg:
 		return msg.MsgTypeLogs
@@ -64,19 +80,24 @@ func (r *MessageRouter) messageTarget(teaMsg tea.Msg) msg.MessageType {
 
 func (r *MessageRouter) isGlobal(teaMsg tea.Msg) bool {
 	switch teaMsg.(type) {
-	case tea.WindowSizeMsg, msg.TickMsg, msg.ConfigChangedMsg, msg.RefreshMsg:
+	case tea.WindowSizeMsg, msg.TickMsg, msg.ConfigChangedMsg, msg.RefreshMsg, msg.WindowSizeMsg:
 		return true
 	default:
 		return false
 	}
 }
 
-func (r *MessageRouter) broadcastAll(m panels.PanelModel, teaMsg tea.Msg) (tea.Model, tea.Cmd) {
-	panels := *r.panels
+// broadcastAndStore envoie le message à tous les panels et stocke les
+// modèles mis à jour dans la registry.
+func (r *MessageRouter) broadcastAndStore(teaMsg tea.Msg) tea.Cmd {
+	panelsMap := *r.panels
 	var cmds []tea.Cmd
-	for _, p := range panels {
-		_, cmd := p.Update(teaMsg)
+	for tab, p := range panelsMap {
+		updated, cmd := p.Update(teaMsg)
+		if pm, ok := updated.(panels.PanelModel); ok {
+			(*r.panels)[tab] = pm
+		}
 		cmds = append(cmds, cmd)
 	}
-	return m, tea.Batch(cmds...)
+	return tea.Batch(cmds...)
 }

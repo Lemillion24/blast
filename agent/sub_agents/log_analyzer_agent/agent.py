@@ -18,8 +18,16 @@ class LogAnalyzerAgent(BaseSubAgent):
 
     SUSPICIOUS_PATTERNS: list[tuple[re.Pattern, str, str]] = [
         (re.compile(r"failed|error|denied", re.I), "error", "Erreur système"),
-        (re.compile(r"unauthorized|invalid.*login|auth.*fail", re.I), "auth_failure", "Échec d'authentification"),
-        (re.compile(r"root.*login|su.*failed", re.I), "privilege_escalation", "Tentative élévation privilèges"),
+        (
+            re.compile(r"unauthorized|invalid.*login|auth.*fail", re.I),
+            "auth_failure",
+            "Échec d'authentification",
+        ),
+        (
+            re.compile(r"root.*login|su.*failed", re.I),
+            "privilege_escalation",
+            "Tentative élévation privilèges",
+        ),
         (re.compile(r"cron|systemd.*fail", re.I), "service_failure", "Échec service système"),
         (re.compile(r"segfault|oom|out of memory", re.I), "crash", "Crash mémoire/segfault"),
     ]
@@ -43,11 +51,13 @@ class LogAnalyzerAgent(BaseSubAgent):
             line = log if isinstance(log, str) else log.get("message", str(log))
             for pattern, ptype, desc in self.SUSPICIOUS_PATTERNS:
                 if pattern.search(line):
-                    insights.append({
-                        "type": ptype,
-                        "severity": "high",
-                        "detail": f"{desc} : {line[:200]}",
-                    })
+                    insights.append(
+                        {
+                            "type": ptype,
+                            "severity": "high",
+                            "detail": f"{desc} : {line[:200]}",
+                        }
+                    )
                     break
 
         return insights

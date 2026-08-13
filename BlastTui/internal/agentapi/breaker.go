@@ -1,7 +1,10 @@
 package agentapi
 
 import (
-	"fmt"
+	"context"
+	"os"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sony/gobreaker"
@@ -9,10 +12,17 @@ import (
 
 // BreakerClient wrapper agentapi.Client avec circuit breaker.
 type BreakerClient struct {
-	client   *Client
-	breaker  *gobreaker.CircuitBreaker
-	queue    chan func() error // queue locale pour stockage pendant open
-	stopChan chan struct{}
+	client    *Client
+	breaker   *gobreaker.CircuitBreaker
+	queue     chan func() error // queue locale pour stockage pendant open
+	queueMu   sync.RWMutex
+	stopChan  chan struct{}
+	workerCtx context.Context
+	cancel    context.CancelFunc
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+	closed    atomic.Bool
+	dropped   atomic.Uint64
 }
 
 // BreakerConfig configuration du circuit breaker.
@@ -25,6 +35,11 @@ type BreakerConfig struct {
 
 // NewBreakerClient crée un client avec circuit breaker.
 func NewBreakerClient(baseURL string, cfg BreakerConfig) *BreakerClient {
+	return NewBreakerClientWithKey(baseURL, os.Getenv("BLAST_API_KEY"), cfg)
+}
+
+// NewBreakerClientWithKey crée un client breaker avec une clé API explicite.
+func NewBreakerClientWithKey(baseURL, apiKey string, cfg BreakerConfig) *BreakerClient {
 	if cfg.FailureThreshold == 0 {
 		cfg.FailureThreshold = 5
 	}
@@ -40,21 +55,27 @@ func NewBreakerClient(baseURL string, cfg BreakerConfig) *BreakerClient {
 
 	st := gobreaker.Settings{
 		Name:        "blast-agent",
-		ReadyToTrip: func(counts gobreaker.Counts) bool { return counts.TotalFailures >= cfg.FailureThreshold },
+		ReadyToTrip: func(counts gobreaker.Counts) bool { return counts.ConsecutiveFailures >= cfg.FailureThreshold },
+		MaxRequests: cfg.SuccessThreshold,
 		OnStateChange: func(name string, from, to gobreaker.State) {
-			fmt.Printf("[BREAKER] %s: %s -> %s\n", name, from, to)
+			// Silencieux pendant le TUI (alt-screen). Les changements d'état
+			// sont visibles via la health check du panneau Agent.
 		},
-		Timeout:                  cfg.Timeout,
+		Timeout: cfg.Timeout,
 	}
 
+	workerCtx, cancel := context.WithCancel(context.Background())
 	bc := &BreakerClient{
-		client:   NewClient(baseURL),
-		breaker:  gobreaker.NewCircuitBreaker(st),
-		queue:    make(chan func() error, cfg.QueueSize),
-		stopChan: make(chan struct{}),
+		client:    NewClientWithKey(baseURL, apiKey),
+		breaker:   gobreaker.NewCircuitBreaker(st),
+		queue:     make(chan func() error, cfg.QueueSize),
+		stopChan:  make(chan struct{}),
+		workerCtx: workerCtx,
+		cancel:    cancel,
 	}
 
 	// Goroutine flush queue quand breaker ferme
+	bc.wg.Add(1)
 	go bc.flushLoop()
 
 	return bc
@@ -62,9 +83,18 @@ func NewBreakerClient(baseURL string, cfg BreakerConfig) *BreakerClient {
 
 // Execute exécute une fonction avec protection circuit breaker.
 func (b *BreakerClient) Execute(fn func() error) error {
+	var permanentErr error
 	_, err := b.breaker.Execute(func() (interface{}, error) {
-		return nil, fn()
+		callErr := fn()
+		if callErr != nil && !IsRetryableError(callErr) {
+			permanentErr = callErr
+			return nil, nil
+		}
+		return nil, callErr
 	})
+	if permanentErr != nil {
+		return permanentErr
+	}
 	return err
 }
 
@@ -73,24 +103,29 @@ func (b *BreakerClient) Health() error {
 	return b.client.Health()
 }
 
+// HealthContext vérifie la santé avec une échéance fournie par l'appelant.
+func (b *BreakerClient) HealthContext(ctx context.Context) error {
+	return b.client.HealthContext(ctx)
+}
+
 // SendSystemEvent envoie métriques système (non-bloquant, queue si breaker open).
 func (b *BreakerClient) SendSystemEvent(ev SystemEvent) {
 	b.queueOrExecute(func() error {
-		return b.client.SendSystemEvent(ev)
+		return b.client.SendSystemEventContext(b.workerCtx, ev)
 	})
 }
 
 // SendNetworkEvent envoie connexions réseau (non-bloquant).
 func (b *BreakerClient) SendNetworkEvent(ev NetworkEvent) {
 	b.queueOrExecute(func() error {
-		return b.client.SendNetworkEvent(ev)
+		return b.client.SendNetworkEventContext(b.workerCtx, ev)
 	})
 }
 
 // SendSecurityEvent envoie alertes sécurité (non-bloquant).
 func (b *BreakerClient) SendSecurityEvent(ev SecurityEvent) {
 	b.queueOrExecute(func() error {
-		return b.client.SendSecurityEvent(ev)
+		return b.client.SendSecurityEventContext(b.workerCtx, ev)
 	})
 }
 
@@ -107,28 +142,40 @@ func (b *BreakerClient) GetAlerts(limit int) ([]EnrichedAlert, error) {
 
 // Analyze envoie question au LLM (avec breaker).
 func (b *BreakerClient) Analyze(instruction string, data map[string]any) (*AnalysisResponse, error) {
+	return b.AnalyzeContext(context.Background(), instruction, data)
+}
+
+// AnalyzeContext exécute une analyse protégée et annulable.
+func (b *BreakerClient) AnalyzeContext(ctx context.Context, instruction string, data map[string]any) (*AnalysisResponse, error) {
 	var resp *AnalysisResponse
 	err := b.Execute(func() error {
 		var err error
-		resp, err = b.client.Analyze(instruction, data)
+		resp, err = b.client.AnalyzeContext(ctx, instruction, data)
 		return err
 	})
 	return resp, err
 }
 
-// queueOrExecute tente d'exécuter, sinon queue pour plus tard.
+// queueOrExecute place toujours le travail dans une file bornée. Un worker
+// unique garantit qu'une panne réseau ne crée pas une goroutine par événement.
 func (b *BreakerClient) queueOrExecute(fn func() error) {
+	b.queueMu.RLock()
+	defer b.queueMu.RUnlock()
+	if b.closed.Load() {
+		b.dropped.Add(1)
+		return
+	}
 	select {
 	case b.queue <- fn:
-		// queued
 	default:
-		// Queue pleine : drop silencieux (métriques plus tard)
+		b.dropped.Add(1)
 	}
 }
 
 // flushLoop vide la queue quand breaker revient à closed.
 func (b *BreakerClient) flushLoop() {
-	ticker := time.NewTicker(5 * time.Second)
+	defer b.wg.Done()
+	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
@@ -136,30 +183,48 @@ func (b *BreakerClient) flushLoop() {
 		case <-b.stopChan:
 			return
 		case <-ticker.C:
-			if b.breaker.State() == gobreaker.StateClosed {
-				b.drainQueue()
-			}
+			b.processNext()
 		}
 	}
 }
 
-// drainQueue exécute toutes les fonctions en attente.
-func (b *BreakerClient) drainQueue() {
-	for {
-		select {
-		case fn := <-b.queue:
-			_ = b.Execute(fn)
-		default:
-			return
+func (b *BreakerClient) processNext() {
+	if b.breaker.State() == gobreaker.StateOpen {
+		return
+	}
+	select {
+	case fn := <-b.queue:
+		if err := b.Execute(fn); err != nil {
+			if !IsRetryableError(err) {
+				b.dropped.Add(1)
+				return
+			}
+			b.queueOrExecute(fn)
 		}
+	default:
 	}
 }
 
 // Close arrête le client breaker.
 func (b *BreakerClient) Close() {
-	close(b.stopChan)
-	// Drainer la queue au close, peu importe l'état du breaker
-	b.drainQueue()
+	b.closeOnce.Do(func() {
+		b.queueMu.Lock()
+		b.closed.Store(true)
+		close(b.stopChan)
+		b.cancel()
+		b.queueMu.Unlock()
+		b.wg.Wait()
+		b.queueMu.Lock()
+		defer b.queueMu.Unlock()
+		for {
+			select {
+			case <-b.queue:
+				b.dropped.Add(1)
+			default:
+				return
+			}
+		}
+	})
 }
 
 // BreakerState retourne l'état actuel du breaker.
@@ -167,7 +232,17 @@ func (b *BreakerClient) BreakerState() gobreaker.State {
 	return b.breaker.State()
 }
 
+// ConfigErr retourne l'erreur de configuration (URL agent invalide), le cas échéant.
+func (b *BreakerClient) ConfigErr() error {
+	return b.client.ConfigErr()
+}
+
 // QueueLen retourne le nombre d'éléments en attente.
 func (b *BreakerClient) QueueLen() int {
 	return len(b.queue)
+}
+
+// DroppedCount retourne le nombre d'événements rejetés par backpressure/arrêt.
+func (b *BreakerClient) DroppedCount() uint64 {
+	return b.dropped.Load()
 }

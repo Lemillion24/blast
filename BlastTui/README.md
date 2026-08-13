@@ -29,14 +29,10 @@ Interface TUI (Terminal User Interface) construite avec [Bubbletea](https://gith
 ## Prérequis
 
 ```bash
-# Arch Linux
-sudo pacman -S go yara libpcap
-
-# Ubuntu/Debian
-sudo apt install golang-go libyara-dev libpcap-dev
-
-# Vérifier
-go version   # >= 1.22
+# Go 1.25+ est requis. Le binaire `yara` est optionnel mais nécessaire
+# pour activer les règles YARA sidecar (aucun CGO/libyara requis).
+go version
+yara --version  # optionnel
 ```
 
 ## Installation & lancement
@@ -44,7 +40,6 @@ go version   # >= 1.22
 ```bash
 git clone https://github.com/Lemillion24/blast.git
 cd blast/BlastTui
-go mod tidy
 go run ./cmd/blast/
 
 # Avec privilèges réseau (lecture /proc complète)
@@ -52,8 +47,8 @@ sudo go run ./cmd/blast/
 
 # Avec l'agent IA (dans un autre terminal)
 cd blast
-source agent/.venv/bin/activate
-PYTHONPATH="$PWD" python3 -m uvicorn agent.api.server:app --host 0.0.0.0 --port 8080
+make agent
+cd agent && .venv/bin/python -m uvicorn api.server:app --host 127.0.0.1 --port 8080
 
 # Lancement tout-en-un
 cd blast && ./scripts/dev.sh
@@ -81,7 +76,7 @@ blast/ (monorepo)
 ├── BlastTui/                    # 🖥  Restitution (TUI Go)
 │   ├── cmd/blast/               #   Point d'entrée + CLI cobra
 │   ├── internal/
-│   │   ├── tui/                 #   Interface Bubbletea (5 onglets)
+│   │   ├── tui/                 #   Interface Bubbletea (6 onglets)
 │   │   ├── monitor/             #   Sondes CPU/RAM/Disk/processus
 │   │   ├── network/             #   Sondes connexions réseau /proc
 │   │   ├── security/            #   Sondes YARA + règles YAML
@@ -135,7 +130,7 @@ blast/ (monorepo)
 - [x] Moteur de règles YAML comportementales
 - [x] Scan rapide des zones à risque (`/tmp`, `/dev/shm`, `/var/tmp`)
 - [x] CLI `blast scan <chemin>`
-- [ ] Intégration `go-yara` (CGO, nécessite libyara-dev)
+- [x] Intégration YARA via processus sidecar, sans CGO
 - [ ] Kill/Suspend processus avec confirmation TUI
 
 ### Phase 4 — Agent IA (semaines 8-12)
@@ -149,15 +144,15 @@ blast/ (monorepo)
 - [ ] Détection comportementale via LLM
 - [ ] Alertes enrichies (raisonnement IA dans le TUI)
 
-### Phase 5 — Capture réseau + Daemon (à venir)
+### Phase 5 — Daemon
 - [ ] Intégrer `gopacket` + `libpcap`
-- [ ] Mode daemon avec PID file et rechargement config
+- [x] Mode daemon avec PID file, santé HTTP et rechargement config
 - [ ] DPI basique (HTTP, DNS, TLS)
 
-### Phase 6 — Forensic & polish (à venir)
-- [ ] Rapport HTML
+### Phase 6 — Forensic & polish
+- [x] Persistance SQLite et rapport HTML/STIX
 - [ ] Support Windows
-- [ ] Tests unitaires
+- [x] Tests unitaires Go/Python et CI
 - [ ] Captures d'écran
 
 ---
@@ -167,12 +162,13 @@ blast/ (monorepo)
 | Touche | Action |
 |--------|--------|
 | `Tab` / `Shift+Tab` | Changer d'onglet |
-| `1` à `5` | Aller directement à l'onglet |
+| `1` à `6` | Aller directement à l'onglet |
 | `s` | Scan rapide zones à risque (onglet Sécurité) |
 | `/` | Filtrer les connexions (onglet Réseau) |
 | `c` | Effacer le filtre (onglet Réseau) |
 | `e` | Export JSON (onglet Forensic) |
 | `E` | Export CSV (onglet Forensic) |
+| `h` / `x` | Export HTML / STIX (onglet Forensic) |
 | `q` / `Ctrl+C` | Quitter |
 
 ---

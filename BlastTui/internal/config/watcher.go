@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -30,23 +31,32 @@ type Config struct {
 	} `yaml:"network"`
 
 	Security struct {
-		RulesDir        string   `yaml:"rules_dir"`
-		ScanOnStart     bool     `yaml:"scan_on_start"`
+		RulesDir         string   `yaml:"rules_dir"`
+		ScanOnStart      bool     `yaml:"scan_on_start"`
 		QuickScanTargets []string `yaml:"quick_scan_targets"`
 	} `yaml:"security"`
 
 	Yara YaraConfig `yaml:"yara"`
 
 	Forensic struct {
-		ExportDir  string `yaml:"export_dir"`
-		MaxEvents  int    `yaml:"max_events"`
+		DBPath    string `yaml:"db_path"`
+		ExportDir string `yaml:"export_dir"`
+		MaxEvents int    `yaml:"max_events"`
 	} `yaml:"forensic"`
 
 	Alerts struct {
-		NotifySend       bool   `yaml:"notify_send"`
-		LogFile          string `yaml:"log_file"`
-		MinLevelNotify   string `yaml:"min_level_notify"`
+		NotifySend     bool   `yaml:"notify_send"`
+		LogFile        string `yaml:"log_file"`
+		MinLevelNotify string `yaml:"min_level_notify"`
 	} `yaml:"alerts"`
+
+	Agent AgentConfig `yaml:"agent"`
+}
+
+// AgentConfig configure la remontée des alertes vers l'agent IA.
+type AgentConfig struct {
+	URL    string `yaml:"url"`
+	APIKey string `yaml:"api_key" json:"-"`
 }
 
 // AlertsConfig holds alerts configuration
@@ -69,41 +79,105 @@ func LoadConfig(path string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	cfg := DefaultConfig()
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(cfg); err != nil {
 		return nil, err
 	}
-	return &cfg, nil
+	if cfg.App.RefreshInterval < 250*time.Millisecond {
+		return nil, fmt.Errorf("app.refresh_interval must be at least 250ms")
+	}
+	if cfg.Monitor.TopProcesses < 1 || cfg.Monitor.TopProcesses > 100 {
+		return nil, fmt.Errorf("monitor.top_processes must be between 1 and 100")
+	}
+	if cfg.Forensic.MaxEvents < 1 || cfg.Forensic.MaxEvents > 10000 {
+		return nil, fmt.Errorf("forensic.max_events must be between 1 and 10000")
+	}
+	return cfg, nil
+}
+
+// DefaultConfig fournit un comportement cohérent même sans fichier de configuration.
+func DefaultConfig() *Config {
+	cfg := &Config{}
+	cfg.App.LogLevel = "info"
+	cfg.App.LogFile = "logs/blast.log"
+	cfg.App.RefreshInterval = time.Second
+	cfg.Monitor.TopProcesses = 15
+	cfg.Monitor.DiskPath = "/"
+	cfg.Network.CaptureInterface = "any"
+	cfg.Network.ResolveDNS = true
+	cfg.Network.DNSCacheTTL = 5 * time.Minute
+	cfg.Security.RulesDir = "rules"
+	cfg.Security.QuickScanTargets = []string{"/tmp", "/dev/shm", "/var/tmp"}
+	cfg.Yara.RulesDir = "rules/yara"
+	cfg.Yara.AllowedScanRoots = []string{"/tmp", "/dev/shm", "/var/tmp", "/home", "/opt"}
+	cfg.Forensic.DBPath = "data/forensic.db"
+	cfg.Forensic.ExportDir = "exports"
+	cfg.Forensic.MaxEvents = 500
+	cfg.Alerts.NotifySend = true
+	cfg.Alerts.LogFile = "logs/blast_alerts.log"
+	cfg.Alerts.MinLevelNotify = "high"
+	return cfg
 }
 
 // WatchConfig surveille un fichier YAML et appelle onChange à chaque modification.
 // Retourne une fonction de nettoyage (stop watching).
 func WatchConfig(path string, onChange func(*Config)) (func() error, error) {
-	// 1. Charger config initiale
-	cfg, err := LoadConfig(path)
-	if err != nil {
-		return nil, fmt.Errorf("config initiale: %w", err)
+	if onChange == nil {
+		return nil, fmt.Errorf("config watcher callback is required")
 	}
-	onChange(cfg)
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("absolute config path: %w", err)
+	}
 
-	// 2. Watcher fsnotify
+	// Watch the directory first so that no update is lost between the initial
+	// read and watcher registration (including atomic rename-based editors).
 	watcher, err := fsnotify.NewWatcher()
 	if err != nil {
 		return nil, fmt.Errorf("watcher: %w", err)
 	}
 
 	// Watcher le répertoire (pas le fichier directement pour gérer rename)
-	dir := filepath.Dir(path)
+	dir := filepath.Dir(absPath)
 	if err := watcher.Add(dir); err != nil {
 		watcher.Close()
 		return nil, fmt.Errorf("watch dir: %w", err)
 	}
-
-	// Debounce : éviter double événement write+rename
-	var lastEvent time.Time
-	debounce := 200 * time.Millisecond
+	cfg, err := LoadConfig(absPath)
+	if err != nil {
+		watcher.Close()
+		return nil, fmt.Errorf("config initiale: %w", err)
+	}
+	onChange(cfg)
 
 	go func() {
+		const debounce = 200 * time.Millisecond
+		var timer *time.Timer
+		var timerC <-chan time.Time
+		defer func() {
+			if timer != nil {
+				timer.Stop()
+			}
+		}()
+
+		scheduleReload := func() {
+			if timer == nil {
+				timer = time.NewTimer(debounce)
+				timerC = timer.C
+				return
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(debounce)
+			timerC = timer.C
+		}
+
 		for {
 			select {
 			case event, ok := <-watcher.Events:
@@ -111,32 +185,26 @@ func WatchConfig(path string, onChange func(*Config)) (func() error, error) {
 					return
 				}
 				// Filtrer seulement notre fichier
-				if filepath.Clean(event.Name) != filepath.Clean(path) {
+				eventPath, err := filepath.Abs(event.Name)
+				if err != nil || filepath.Clean(eventPath) != filepath.Clean(absPath) {
 					continue
 				}
 				if event.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 {
 					continue
 				}
-				// Debounce
-				if time.Since(lastEvent) < debounce {
-					continue
-				}
-				lastEvent = time.Now()
+				scheduleReload()
 
-				// Recharger
-				cfg, err := LoadConfig(path)
+			case <-timerC:
+				timerC = nil
+				cfg, err := LoadConfig(absPath)
 				if err != nil {
-					// Log erreur mais ne pas crasher
-					fmt.Printf("[CONFIG] Erreur reload: %v\n", err)
 					continue
 				}
 				onChange(cfg)
-
-			case err, ok := <-watcher.Errors:
+			case _, ok := <-watcher.Errors:
 				if !ok {
 					return
 				}
-				fmt.Printf("[CONFIG] Watcher error: %v\n", err)
 			}
 		}
 	}()

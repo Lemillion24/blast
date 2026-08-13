@@ -1,9 +1,8 @@
 services:
   redis:
-    image: redis:7-alpine
-    container_name: blast-redis
+    image: redis:7.4-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     restart: unless-stopped
@@ -14,20 +13,17 @@ services:
       retries: 5
 
   ollama:
-    image: ollama/ollama:latest
-    container_name: blast-ollama
+    image: ollama/ollama:0.32.5
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_data:/root/.ollama
     restart: unless-stopped
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
   redis_data:

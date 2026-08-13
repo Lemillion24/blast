@@ -1,8 +1,8 @@
 package panels
 
 import (
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/Lemillion24/blast/internal/tui/msg"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // PanelModel définit l'interface que tout panel doit implémenter.
@@ -20,10 +20,10 @@ type PanelBase struct {
 	height int
 }
 
-func (p *PanelBase) SetSize(width, height int) {
-	p.width = width
-	p.height = height
-}
+// SetSize fait partie de l'interface PanelModel. Le dimensionnement réel est
+// géré par chaque panneau sur WindowSizeMsg dans Update ; cette méthode n'est
+// jamais appelée et reste un no-op par défaut.
+func (p PanelBase) SetSize(width, height int) {}
 
 func (p *PanelBase) Width() int  { return p.width }
 func (p *PanelBase) Height() int { return p.height }

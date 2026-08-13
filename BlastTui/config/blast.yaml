@@ -4,6 +4,8 @@
 app:
   log_level: info          # debug | info | warn | error
   log_file: logs/blast.log
+  # Sous systemd (ProtectSystem=strict), utiliser le répertoire LogsDirectory :
+  # log_file: /var/log/blast/blast.log
   refresh_interval: 1s     # fréquence de rafraîchissement du TUI
 
 monitor:
@@ -34,10 +36,19 @@ yara:
     - "/opt"
 
 forensic:
+  db_path: data/forensic.db # base SQLite persistante
   export_dir: exports/     # répertoire des exports JSON/CSV
   max_events: 500          # nombre max d'événements en mémoire
 
 alerts:
   notify_send: true        # notifications bureau (notify-send)
   log_file: logs/alerts.log
+  # Sous systemd : log_file: /var/log/blast/blast_alerts.log
   min_level_notify: high   # niveau minimum pour notify-send (info|warn|high|critical)
+
+# Remontée des alertes vers l'agent IA (optionnel).
+# Les variables d'environnement BLAST_AGENT_URL / BLAST_API_KEY surchargent cette section.
+# Attention : une URL d'hôte distant impose HTTPS côté agent (voir BLAST_TLS_CERT/KEY).
+agent:
+  url: ""                  # ex: http://127.0.0.1:8080 (vide = désactivé)
+  api_key: ""              # clé Bearer pour l'agent (vide = pas d'authentification)

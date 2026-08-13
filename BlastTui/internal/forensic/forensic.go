@@ -44,8 +44,8 @@ type ExportDoneMsg string
 
 // Recorder maintient la timeline en mémoire et gère les exports.
 type Recorder struct {
-	events  []Event
-	logDir  string
+	events []Event
+	logDir string
 }
 
 // NewRecorder crée un Recorder avec le répertoire d'export donné.
@@ -67,7 +67,7 @@ func (r *Recorder) ExportJSON(events []Event) (string, error) {
 		return "", err
 	}
 	filename := fmt.Sprintf("%s/blast_timeline_%s.json",
-		r.logDir, time.Now().Format("20060102_150405"))
+		r.logDir, time.Now().Format("20060102_150405_000000000"))
 
 	data, err := json.MarshalIndent(events, "", "  ")
 	if err != nil {
@@ -82,7 +82,7 @@ func (r *Recorder) ExportCSV(events []Event) (string, error) {
 		return "", err
 	}
 	filename := fmt.Sprintf("%s/blast_timeline_%s.csv",
-		r.logDir, time.Now().Format("20060102_150405"))
+		r.logDir, time.Now().Format("20060102_150405_000000000"))
 
 	f, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
 	if err != nil {
@@ -94,9 +94,9 @@ func (r *Recorder) ExportCSV(events []Event) (string, error) {
 }
 
 // ExportJSONCmd est la commande Bubbletea pour l'export JSON (non-bloquant).
-func ExportJSONCmd(events []Event) tea.Cmd {
+func ExportJSONCmd(events []Event, exportDir string) tea.Cmd {
 	return func() tea.Msg {
-		r := NewRecorder("exports")
+		r := NewRecorder(exportDir)
 		path, err := r.ExportJSON(events)
 		if err != nil {
 			return ExportDoneMsg("ERREUR: " + err.Error())
@@ -106,9 +106,9 @@ func ExportJSONCmd(events []Event) tea.Cmd {
 }
 
 // ExportCSVCmd est la commande Bubbletea pour l'export CSV (non-bloquant).
-func ExportCSVCmd(events []Event) tea.Cmd {
+func ExportCSVCmd(events []Event, exportDir string) tea.Cmd {
 	return func() tea.Msg {
-		r := NewRecorder("exports")
+		r := NewRecorder(exportDir)
 		path, err := r.ExportCSV(events)
 		if err != nil {
 			return ExportDoneMsg("ERREUR: " + err.Error())
@@ -118,9 +118,9 @@ func ExportCSVCmd(events []Event) tea.Cmd {
 }
 
 // ExportSTIXCmd est la commande Bubbletea pour l'export STIX 2.1 (non-bloquant).
-func ExportSTIXCmd(events []Event) tea.Cmd {
+func ExportSTIXCmd(events []Event, exportDir string) tea.Cmd {
 	return func() tea.Msg {
-		r := NewRecorder("exports")
+		r := NewRecorder(exportDir)
 		path, err := r.ExportSTIX(events)
 		if err != nil {
 			return ExportDoneMsg("ERREUR: " + err.Error())
@@ -130,9 +130,9 @@ func ExportSTIXCmd(events []Event) tea.Cmd {
 }
 
 // ExportHTMLCmd est la commande Bubbletea pour l'export HTML interactif (non-bloquant).
-func ExportHTMLCmd(events []Event) tea.Cmd {
+func ExportHTMLCmd(events []Event, exportDir string) tea.Cmd {
 	return func() tea.Msg {
-		r := NewRecorder("exports")
+		r := NewRecorder(exportDir)
 		path, err := r.ExportHTML(events)
 		if err != nil {
 			return ExportDoneMsg("ERREUR: " + err.Error())
@@ -147,7 +147,7 @@ func (r *Recorder) ExportSTIX(events []Event) (string, error) {
 		return "", err
 	}
 	filename := fmt.Sprintf("%s/blast_timeline_%s.stix.json",
-		r.logDir, time.Now().Format("20060102_150405"))
+		r.logDir, time.Now().Format("20060102_150405_000000000"))
 
 	ctx := context.Background()
 	tmpDir := os.TempDir()
@@ -184,7 +184,7 @@ func (r *Recorder) ExportHTML(events []Event) (string, error) {
 		return "", err
 	}
 	filename := fmt.Sprintf("%s/blast_timeline_%s.html",
-		r.logDir, time.Now().Format("20060102_150405"))
+		r.logDir, time.Now().Format("20060102_150405_000000000"))
 
 	// Utiliser EventStore pour générer le HTML via son template
 	// On crée un EventStore temporaire en mémoire pour utiliser ExportHTML

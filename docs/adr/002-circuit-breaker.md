@@ -24,7 +24,7 @@ Implémenter un **Circuit Breaker** côté Go (TUI) avec la librairie `sony/gobr
 ### Comportement
 - **CLOSED** : Appels normaux, compteur d'échecs incrémenté
 - **OPEN** : Appels refusés immédiatement, events mis en queue locale (non-bloquant)
-- **HALF-OPEN** : 1 appel de test autorisé → succès → CLOSED, échec → OPEN
+- **HALF-OPEN** : jusqu'à `SuccessThreshold` appels de test → succès → CLOSED, échec → OPEN
 
 ### API
 `BreakerClient` implémente la même interface que `Client` :
@@ -34,9 +34,9 @@ Implémenter un **Circuit Breaker** côté Go (TUI) avec la librairie `sony/gobr
 - `Execute(fn)` : Exécution générique avec breaker
 
 ### Flush automatique
-- Goroutine `flushLoop` toutes les 5s
-- Vide la queue quand breaker revient à CLOSED
-- `Close()` draine la queue avant de retourner
+- Worker unique toutes les 250 ms, sans goroutine créée par événement
+- Réessaie progressivement la queue en état CLOSED ou HALF-OPEN
+- `Close()` s'arrête immédiatement et comptabilise les événements non envoyés
 
 ## Conséquences
 ### Positives
@@ -48,7 +48,7 @@ Implémenter un **Circuit Breaker** côté Go (TUI) avec la librairie `sony/gobr
 ### Négatives
 - Complexité ajoutée (gobreaker + queue)
 - Latence possible pour GetAlerts/Analyze en HALF-OPEN
-- Events droppés si queue pleine (silencieux)
+- Events rejetés si la queue est pleine ou lors de l'arrêt, observables via `DroppedCount`
 
 ## Alternatives considérées
 1. **Retry simple avec backoff** : Pas de protection contre cascade failure
@@ -58,13 +58,13 @@ Implémenter un **Circuit Breaker** côté Go (TUI) avec la librairie `sony/gobr
 ## Tests
 - `TestBreakerClient_OpenState_QueuesRequests` : Queue remplit en OPEN
 - `TestBreakerClient_HalfOpen_AllowsTestRequest` : Transition OPEN→HALF→CLOSED
-- `TestBreakerClient_QueueFlushOnClose` : Queue drainée au Close
+- `TestBreakerClient_Close_DropsQueue` : arrêt borné et rejets comptabilisés
 - `TestBreakerClient_ConcurrentLoad_Chaos` : Charge concurrente avec transitions
 - `TestBreakerClient_Health_BypassesBreaker` : Health check ne passe pas par breaker
 - `go test -race -count=3` : Tous passent sans race
 
 ## Liens
 - [ADR-001 : Architecture TUI modulaire](001-tui-architecture.md)
-- [AGENT.md](../AGENT.md)
+- [AGENT.md](../../AGENT.md)
 - `internal/agentapi/breaker.go`
 - `internal/agentapi/breaker_test.go`

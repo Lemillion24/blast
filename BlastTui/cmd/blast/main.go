@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -15,14 +14,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Lemillion24/blast/internal/alerts"
 	"github.com/Lemillion24/blast/internal/agentapi"
+	"github.com/Lemillion24/blast/internal/alerts"
 	"github.com/Lemillion24/blast/internal/config"
 	"github.com/Lemillion24/blast/internal/daemon"
+	"github.com/Lemillion24/blast/internal/forensic"
 	"github.com/Lemillion24/blast/internal/security"
 	"github.com/Lemillion24/blast/internal/tui/app"
-	"github.com/spf13/cobra"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/spf13/cobra"
 )
 
 var (
@@ -31,6 +31,7 @@ var (
 	logLevel    string
 	pidFilePath string
 	jsonOutput  bool
+	version     = "dev"
 )
 
 func main() {
@@ -50,7 +51,7 @@ et forensic dans une interface TUI (Terminal User Interface).`,
 		if daemonMode {
 			return runDaemon()
 		}
-		return runTUI()
+		return runTUI(cmd.Flags().Changed("log-level"))
 	},
 }
 
@@ -72,26 +73,44 @@ func init() {
 }
 
 // runTUI lance l'interface TUI interactive.
-func runTUI() error {
+func runTUI(logLevelOverridden bool) error {
 	// Charger config initiale
 	cfg, err := config.LoadConfig(configPath)
 	if err != nil {
-		fmt.Printf("[CONFIG] Erreur chargement: %v\n", err)
-		cfg = &config.Config{}
+		fmt.Fprintf(os.Stderr, "[CONFIG] %v; valeurs par défaut utilisées\n", err)
+		cfg = config.DefaultConfig()
+	}
+	if logLevelOverridden {
+		cfg.App.LogLevel = logLevel
 	}
 
 	// Initialiser les dépendances
 	alertChan := make(chan alerts.Notification, 64)
 
 	// Initialiser le gestionnaire d'alertes
-	alertManager, err := alerts.NewManager("logs/blast_alerts.log", alertChan)
+	alertManager, err := alerts.NewManagerWithConfig(
+		cfg.Alerts.LogFile,
+		alertChan,
+		cfg.Alerts.NotifySend,
+		alerts.ParseLevel(cfg.Alerts.MinLevelNotify),
+	)
 	if err != nil {
 		return fmt.Errorf("erreur initialisation alert manager: %w", err)
 	}
 
 	// Scanner pour la corrélation réseau
-	scanner := security.NewScanner("rules", &cfg.Yara)
+	scanner := security.NewScanner(cfg.Security.RulesDir, &cfg.Yara)
 	_ = scanner.LoadRules()
+
+	if err := os.MkdirAll(filepath.Dir(cfg.Forensic.DBPath), 0o750); err != nil {
+		_ = alertManager.Close()
+		return fmt.Errorf("création répertoire forensic: %w", err)
+	}
+	eventStore, err := forensic.NewEventStore(cfg.Forensic.DBPath)
+	if err != nil {
+		_ = alertManager.Close()
+		return fmt.Errorf("initialisation base forensic: %w", err)
+	}
 
 	// Client IA Agent avec circuit breaker
 	agentClient := agentapi.NewBreakerClient("", agentapi.BreakerConfig{})
@@ -102,6 +121,7 @@ func runTUI() error {
 		AlertChan:    alertChan,
 		Scanner:      scanner,
 		AgentClient:  agentClient,
+		EventStore:   eventStore,
 		Config:       cfg,
 		ConfigPath:   configPath,
 	}
@@ -113,6 +133,10 @@ func runTUI() error {
 		tea.WithAltScreen(),
 		tea.WithMouseCellMotion(),
 	)
+
+	// Set program reference so config watcher can send messages to event loop
+	model.SetProgram(p)
+	model.StartConfigWatcher()
 
 	// Wrap Run in recovery to catch panics with full context
 	var runErr error
@@ -129,11 +153,14 @@ func runTUI() error {
 	}()
 	// Nettoyage
 	if alertManager != nil {
-		alertManager.Close()
+		_ = alertManager.Close()
 	}
+	close(alertChan)
 	if agentClient != nil {
 		agentClient.Close()
 	}
+	_ = model.Close()
+	_ = eventStore.Close()
 	return runErr
 }
 
@@ -156,31 +183,10 @@ func runDaemon() error {
 		return fmt.Errorf("failed to create daemon: %w", err)
 	}
 
-	// Start daemon
 	if err := d.Start(); err != nil {
 		return fmt.Errorf("failed to start daemon: %w", err)
 	}
-
-	fmt.Printf("Daemon started successfully (PID: %d)\n", d.GetPID())
-	fmt.Printf("PID file: %s\n", pidFile)
-	fmt.Printf("Health endpoint: http://%s/health\n", healthAddr)
-
-	// Wait for signals (the daemon runs in background)
-	// In daemon mode, we fork and detach
-	return runDaemonDetached(d, pidFile)
-}
-
-// runDaemonDetached runs the daemon and waits for signals
-func runDaemonDetached(d *daemon.Daemon, pidFile string) error {
-	// The daemon.Start() already sets up signal handling
-	// We just need to wait for the daemon to stop
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGINT)
-	<-sigChan
-
-	// Stop daemon gracefully
-	fmt.Println("Shutdown signal received, stopping daemon...")
-	return d.Stop()
+	return nil
 }
 
 // daemonControl reads PID from file and sends signal
@@ -208,6 +214,9 @@ func daemonControl(sig os.Signal) error {
 	if err != nil {
 		return fmt.Errorf("process not found: %w", err)
 	}
+	if err := validateDaemonProcess(pid); err != nil {
+		return err
+	}
 
 	err = process.Signal(sig)
 	if err != nil {
@@ -215,6 +224,41 @@ func daemonControl(sig os.Signal) error {
 	}
 
 	return nil
+}
+
+func validateDaemonProcess(pid int) error {
+	currentExecutable, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve BLAST executable: %w", err)
+	}
+	currentInfo, err := os.Stat(currentExecutable)
+	if err != nil {
+		return fmt.Errorf("stat BLAST executable: %w", err)
+	}
+	runningInfo, err := os.Stat(fmt.Sprintf("/proc/%d/exe", pid))
+	if err != nil {
+		return fmt.Errorf("refuse daemon signal: inspect PID %d executable: %w", pid, err)
+	}
+	if !os.SameFile(currentInfo, runningInfo) {
+		return fmt.Errorf("refuse daemon signal: PID %d is not this BLAST executable", pid)
+	}
+	cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if err != nil {
+		return fmt.Errorf("refuse daemon signal: inspect PID %d command: %w", pid, err)
+	}
+	if !isDaemonCommandLine(cmdline) {
+		return fmt.Errorf("refuse daemon signal: PID %d is not running in daemon mode", pid)
+	}
+	return nil
+}
+
+func isDaemonCommandLine(cmdline []byte) bool {
+	for _, argument := range strings.Split(string(cmdline), "\x00") {
+		if argument == "--daemon" || argument == "-d" {
+			return true
+		}
+	}
+	return false
 }
 
 // DaemonStatus represents the daemon status for JSON output
@@ -231,7 +275,7 @@ var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Affiche la version de BLAST",
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Println("BLAST v0.1.0-alpha")
+		fmt.Println("BLAST " + version)
 	},
 }
 
@@ -247,10 +291,10 @@ var scanCmd = &cobra.Command{
 		cfg, err := config.LoadConfig(configPath)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[CONFIG] Erreur chargement: %v\n", err)
-			cfg = &config.Config{}
+			cfg = config.DefaultConfig()
 		}
 
-		scanner := security.NewScanner("rules", &cfg.Yara)
+		scanner := security.NewScanner(cfg.Security.RulesDir, &cfg.Yara)
 		if err := scanner.LoadRules(); err != nil {
 			fmt.Fprintf(os.Stderr, "Erreur chargement règles: %v\n", err)
 		}
@@ -271,7 +315,10 @@ var scanCmd = &cobra.Command{
 				if depth > 10000 {
 					return filepath.SkipAll
 				}
-				fileAlerts, _ := scanner.ScanFile(path)
+				fileAlerts, scanErr := scanner.ScanFile(path)
+				if scanErr != nil {
+					return scanErr
+				}
 				allAlerts = append(allAlerts, fileAlerts...)
 				return nil
 			})
@@ -279,7 +326,10 @@ var scanCmd = &cobra.Command{
 				return err
 			}
 		} else {
-			fileAlerts, _ := scanner.ScanFile(target)
+			fileAlerts, scanErr := scanner.ScanFile(target)
+			if scanErr != nil {
+				return fmt.Errorf("scan de %s: %w", target, scanErr)
+			}
 			allAlerts = append(allAlerts, fileAlerts...)
 		}
 
@@ -314,7 +364,7 @@ var startCmd = &cobra.Command{
 				pid, _ := strconv.Atoi(pidStr)
 				if process, _ := os.FindProcess(pid); process != nil {
 					// Try to signal to check if alive
-					if err := process.Signal(syscall.Signal(0)); err == nil {
+					if err := process.Signal(syscall.Signal(0)); err == nil && validateDaemonProcess(pid) == nil {
 						if jsonOutput {
 							status := DaemonStatus{
 								Running: true,
@@ -497,16 +547,26 @@ var statusCmd = &cobra.Command{
 			}
 			return nil
 		}
+		if err := validateDaemonProcess(pid); err != nil {
+			status.Error = err.Error()
+			if jsonOutput {
+				_ = json.NewEncoder(os.Stdout).Encode(status)
+			} else {
+				fmt.Printf("Daemon: stopped (%s)\n", status.Error)
+			}
+			return nil
+		}
 
 		// Process is running
 		status.Running = true
 		status.PID = pid
-		status.HealthURL = "http://" + daemon.DefaultHealthAddr() + "/health"
+		healthBaseURL := "http://" + daemon.DefaultHealthAddr()
+		status.HealthURL = healthBaseURL + "/health"
 
 		// Try to get uptime from health endpoint
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, "GET", status.HealthURL, nil)
+		req, _ := http.NewRequestWithContext(ctx, "GET", healthBaseURL+"/healthz", nil)
 		client := &http.Client{}
 		resp, err := client.Do(req)
 		if err == nil {

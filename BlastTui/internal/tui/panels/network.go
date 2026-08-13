@@ -3,6 +3,7 @@ package panels
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -18,15 +19,21 @@ type NetworkPanel struct {
 	connections []network.Connection
 	filter      string
 	filtering   bool
+	resolveDNS  bool
+	dnsCacheTTL time.Duration
 }
 
-func NewNetworkPanel() NetworkPanel {
-	return NetworkPanel{}
+func NewNetworkPanel(resolveDNS bool, dnsCacheTTL time.Duration) NetworkPanel {
+	if dnsCacheTTL <= 0 {
+		dnsCacheTTL = 5 * time.Minute
+	}
+	network.SetDNSCacheTTL(dnsCacheTTL)
+	return NetworkPanel{resolveDNS: resolveDNS, dnsCacheTTL: dnsCacheTTL}
 }
 
 // Init implémente PanelModel.Init
 func (n NetworkPanel) Init() tea.Cmd {
-	return fetchConnectionsCmd()
+	return fetchConnectionsCmd(n.resolveDNS)
 }
 
 // Update implémente PanelModel.Update
@@ -36,7 +43,15 @@ func (n NetworkPanel) Update(teaMsg tea.Msg) (tea.Model, tea.Cmd) {
 		n.connections = []network.Connection(msg)
 		return n, nil
 	case msg.RefreshMsg, msg.TickMsg:
-		return n, fetchConnectionsCmd()
+		return n, fetchConnectionsCmd(n.resolveDNS)
+	case msg.ConfigChangedMsg:
+		if msg.Config != nil {
+			n.resolveDNS = msg.Config.Network.ResolveDNS
+			if msg.Config.Network.DNSCacheTTL > 0 {
+				n.dnsCacheTTL = msg.Config.Network.DNSCacheTTL
+				network.SetDNSCacheTTL(n.dnsCacheTTL)
+			}
+		}
 	case msg.KeyMsg:
 		if n.filtering {
 			switch msg.String() {
@@ -136,10 +151,6 @@ func (n NetworkPanel) View() string {
 }
 
 // SetSize implémente PanelModel.SetSize
-func (n NetworkPanel) SetSize(width, height int) {
-	// NetworkPanel n'a pas besoin de taille spécifique pour l'instant
-}
-
 // MessageType implémente PanelModel.MessageType
 func (n NetworkPanel) MessageType() msg.MessageType {
 	return msg.MsgTypeNetwork
@@ -164,9 +175,9 @@ func (n NetworkPanel) filteredConnections() []network.Connection {
 
 // ─── Commandes ───
 
-func fetchConnectionsCmd() tea.Cmd {
+func fetchConnectionsCmd(resolveDNS bool) tea.Cmd {
 	return func() tea.Msg {
-		conns, err := network.ListConnections()
+		conns, err := network.ListConnectionsWithOptions(resolveDNS)
 		if err != nil {
 			return nil
 		}

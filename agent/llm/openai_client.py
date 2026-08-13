@@ -2,7 +2,7 @@ from typing import Any
 
 from openai import AsyncOpenAI
 
-from agent.llm.base import LLMClient, LLMConfig, LLMResponse
+from agent.llm.base import LLMClient, LLMConfig, LLMResponse, build_security_prompts
 
 
 class OpenAIClient(LLMClient):
@@ -25,6 +25,7 @@ class OpenAIClient(LLMClient):
             self._client = AsyncOpenAI(
                 api_key=self.config.api_key,
                 base_url=self.config.base_url or None,
+                timeout=self.config.timeout,
             )
         return self._client
 
@@ -50,11 +51,5 @@ class OpenAIClient(LLMClient):
     async def analyze(
         self, context: str, data: dict[str, Any], instruction: str = ""
     ) -> LLMResponse:
-        system = (
-            f"Tu es un expert en sécurité systèmes et détection de malwares. {context}\n"
-            f"Analyse les données fournies et détecte les anomalies, comportements suspects "
-            f"et menaces potentielles. Réponds en JSON structuré avec les champs : "
-            f"threat_level, confidence, reasoning, suggested_action."
-        )
-        user = f"Instruction: {instruction}\n\nDonnées:\n{data}"
+        system, user = build_security_prompts(context, data, instruction)
         return await self.chat(system, user)

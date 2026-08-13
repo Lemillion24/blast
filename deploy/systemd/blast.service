@@ -6,13 +6,22 @@ Wants=network.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/blast start --daemon
-PIDFile=/var/run/blast.pid
+ExecStart=/usr/local/bin/blast --daemon --config /etc/blast/blast.yaml --pid-file /run/blast/blast.pid
+ExecReload=/bin/kill -HUP $MAINPID
+PIDFile=/run/blast/blast.pid
+RuntimeDirectory=blast
+RuntimeDirectoryMode=0750
+StateDirectory=blast
+StateDirectoryMode=0750
+LogsDirectory=blast
+LogsDirectoryMode=0750
+WorkingDirectory=/usr/local/share/blast
+Environment=BLAST_FORENSIC_DB=/var/lib/blast/forensic.db
+Environment=BLAST_DAEMON_HEALTH_ADDR=127.0.0.1:9090
 Restart=on-failure
 RestartSec=5
-RestartPreventExitStatus=SIGTERM
 TimeoutStopSec=30
-KillMode=mixed
+KillMode=control-group
 KillSignal=SIGTERM
 SendSIGKILL=yes
 
@@ -20,20 +29,30 @@ SendSIGKILL=yes
 User=blast
 Group=blast
 NoNewPrivileges=yes
-PrivateTmp=yes
+# Le daemon surveille volontairement /tmp et /var/tmp de l'hôte.
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/log/blast /var/lib/blast /etc/blast
-CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_RESOURCE CAP_NET_ADMIN
-AmbientCapabilities=CAP_DAC_READ_SEARCH CAP_SYS_RESOURCE CAP_NET_ADMIN
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# /dev/shm hôte fait partie des cibles de scan configurées.
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+AmbientCapabilities=CAP_DAC_READ_SEARCH
 
 # Resource limits
 LimitNOFILE=65536
 LimitNPROC=4096
-MemoryLimit=512M
+MemoryMax=512M
 CPUQuota=200%
 
 # Logging
+# /var/log/blast est inscriptible grâce à LogsDirectory=blast (voir plus haut).
+# Le blast.yaml déployé (app.log_file, alerts.log_file) DOIT pointer ici,
+# sinon les fichiers de log restent en lecture seule sous ProtectSystem=strict :
+#   app.log_file: /var/log/blast/blast.log
+#   alerts.log_file: /var/log/blast/blast_alerts.log
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=blast

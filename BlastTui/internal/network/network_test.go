@@ -121,11 +121,11 @@ func TestParseProcNetTCP(t *testing.T) {
 	}
 
 	tests := []struct {
-		index     int
-		localAddr string
+		index      int
+		localAddr  string
 		remoteAddr string
-		state     string
-		inode     string
+		state      string
+		inode      string
 	}{
 		{0, "0.0.0.0:22", "0.0.0.0:0", "LISTEN", "12345"},
 		{1, "127.0.0.1:8080", "0.0.0.0:0", "LISTEN", "23456"},

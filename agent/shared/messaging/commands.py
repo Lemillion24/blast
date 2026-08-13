@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field
 
 
-class CommandType(str, Enum):
+class CommandType(StrEnum):
     ANALYZE_SYSTEM = "analyze_system"
     ANALYZE_NETWORK = "analyze_network"
     ANALYZE_LOGS = "analyze_logs"

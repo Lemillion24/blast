@@ -13,6 +13,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Lemillion24/blast/internal/agentapi"
+	"github.com/Lemillion24/blast/internal/security"
 )
 
 func TestNewDaemon(t *testing.T) {
@@ -51,6 +54,7 @@ alerts:
 
 	pidFile := filepath.Join(tmpDir, "blast.pid")
 	healthAddr := "127.0.0.1:0" // Use port 0 to get random available port
+	t.Setenv("BLAST_FORENSIC_DB", filepath.Join(tmpDir, "forensic.db"))
 
 	d, err := NewDaemon(pidFile, healthAddr, configPath)
 	require.NoError(t, err)
@@ -97,6 +101,7 @@ alerts:
 
 	pidFile := filepath.Join(tmpDir, "blast.pid")
 	healthAddr := "127.0.0.1:0"
+	t.Setenv("BLAST_FORENSIC_DB", filepath.Join(tmpDir, "forensic.db"))
 
 	d, err := NewDaemon(pidFile, healthAddr, configPath)
 	require.NoError(t, err)
@@ -174,6 +179,7 @@ alerts:
 
 	pidFile := filepath.Join(tmpDir, "blast.pid")
 	healthAddr := "127.0.0.1:0"
+	t.Setenv("BLAST_FORENSIC_DB", filepath.Join(tmpDir, "forensic.db"))
 
 	d, err := NewDaemon(pidFile, healthAddr, configPath)
 	require.NoError(t, err)
@@ -227,6 +233,12 @@ alerts:
 	assert.NotEmpty(t, metricsResp["uptime_seconds"])
 	assert.Equal(t, true, metricsResp["running"])
 	assert.Equal(t, float64(os.Getpid()), metricsResp["pid"])
+
+	// /config a été retiré : il exposait des chemins internes sans auth.
+	req = httptest.NewRequest(http.MethodGet, "http://"+addr+"/config", nil)
+	w = httptest.NewRecorder()
+	d.server.Handler.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusNotFound, w.Code)
 }
 
 func TestDaemonReload(t *testing.T) {
@@ -264,6 +276,7 @@ alerts:
 
 	pidFile := filepath.Join(tmpDir, "blast.pid")
 	healthAddr := "127.0.0.1:0"
+	t.Setenv("BLAST_FORENSIC_DB", filepath.Join(tmpDir, "forensic.db"))
 
 	d, err := NewDaemon(pidFile, healthAddr, configPath)
 	require.NoError(t, err)
@@ -297,8 +310,9 @@ func TestDaemonDefaultPIDFile(t *testing.T) {
 }
 
 func TestDaemonDefaultHealthAddr(t *testing.T) {
+	t.Setenv("BLAST_DAEMON_HEALTH_ADDR", "")
 	addr := DefaultHealthAddr()
-	assert.Equal(t, "127.0.0.1:8080", addr)
+	assert.Equal(t, "127.0.0.1:9090", addr)
 }
 
 func TestDaemonWriteRemovePIDFile(t *testing.T) {
@@ -328,8 +342,23 @@ func TestDaemonWriteRemovePIDFile(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestDaemonWritePIDFileIsExclusive(t *testing.T) {
+	pidFile := filepath.Join(t.TempDir(), "blast.pid")
+	first := &Daemon{pidFile: pidFile}
+	second := &Daemon{pidFile: pidFile}
+
+	require.NoError(t, first.writePIDFile())
+	t.Cleanup(first.removePIDFile)
+	require.Error(t, second.writePIDFile())
+
+	data, err := os.ReadFile(pidFile)
+	require.NoError(t, err)
+	assert.Equal(t, strconv.Itoa(os.Getpid()), string(data))
+}
+
 func TestDaemonSignals(t *testing.T) {
 	tmpDir := t.TempDir()
+	t.Setenv("BLAST_FORENSIC_DB", filepath.Join(tmpDir, "forensic.db"))
 	configPath := filepath.Join(tmpDir, "blast.yaml")
 	err := os.WriteFile(configPath, []byte(`
 app:
@@ -386,6 +415,7 @@ alerts:
 
 func TestDaemonGracefulShutdown(t *testing.T) {
 	tmpDir := t.TempDir()
+	t.Setenv("BLAST_FORENSIC_DB", filepath.Join(tmpDir, "forensic.db"))
 	configPath := filepath.Join(tmpDir, "blast.yaml")
 	err := os.WriteFile(configPath, []byte(`
 app:
@@ -456,4 +486,64 @@ alerts:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Start did not return after Stop")
 	}
+}
+
+func TestDaemonForwardsSecurityAlertToAgent(t *testing.T) {
+	received := make(chan agentapi.SecurityEvent, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ev agentapi.SecurityEvent
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		received <- ev
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	d := &Daemon{
+		alertCooldown: make(map[string]time.Time),
+		agent:         agentapi.NewBreakerClientWithKey(server.URL, "", agentapi.BreakerConfig{}),
+	}
+	defer d.closeAgentClient()
+
+	alert := security.Alert{
+		Timestamp: time.Now(),
+		Severity:  "high",
+		RuleName:  "test_rule",
+		Target:    "/tmp/sample",
+		Detail:    "détection",
+		Source:    "yara",
+	}
+
+	// Le store est volontairement nil ici : on vérifie uniquement le forwarding.
+	_ = d.recordSecurityAlert(context.Background(), alert)
+
+	select {
+	case ev := <-received:
+		require.Len(t, ev.Alerts, 1)
+		assert.Equal(t, "test_rule", ev.Alerts[0].RuleName)
+		assert.Equal(t, "high", ev.Alerts[0].Severity)
+		assert.Equal(t, "yara", ev.Alerts[0].Source)
+	case <-time.After(5 * time.Second):
+		t.Fatal("alert not forwarded to agent")
+	}
+}
+
+func TestDaemonDoesNotForwardWhenAgentDisabled(t *testing.T) {
+	d := &Daemon{
+		alertCooldown: make(map[string]time.Time),
+		agent:         nil,
+	}
+
+	alert := security.Alert{
+		Timestamp: time.Now(),
+		Severity:  "low",
+		RuleName:  "noop",
+		Target:    "/tmp/x",
+		Detail:    "rien",
+		Source:    "yara",
+	}
+	_ = d.recordSecurityAlert(context.Background(), alert)
+	// Aucun agent configuré : pas de panic, pas de blocking.
 }

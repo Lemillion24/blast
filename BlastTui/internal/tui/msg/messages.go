@@ -3,7 +3,6 @@ package msg
 import (
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/Lemillion24/blast/internal/agentapi"
 	"github.com/Lemillion24/blast/internal/alerts"
 	"github.com/Lemillion24/blast/internal/config"
@@ -11,6 +10,7 @@ import (
 	"github.com/Lemillion24/blast/internal/monitor"
 	"github.com/Lemillion24/blast/internal/network"
 	"github.com/Lemillion24/blast/internal/security"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 // ─── Messages globaux (broadcast à tous les panels) ───
@@ -48,11 +48,25 @@ type RulesLoadedMsg []security.Rule
 // ScanResultMsg transporte les alertes de scan vers SecurityPanel.
 type ScanResultMsg []security.Alert
 
+// SecurityErrorMsg distingue un scan incomplet d'un résultat propre sans alerte.
+type SecurityErrorMsg struct {
+	Operation string
+	Error     string
+}
+
 // EventMsg transporte un événement forensic vers ForensicPanel.
 type EventMsg forensic.EventMsg
 
 // ExportDoneMsg notifie la fin d'export vers ForensicPanel.
 type ExportDoneMsg string
+
+// ForensicEventsLoadedMsg transporte les événements relus depuis SQLite.
+type ForensicEventsLoadedMsg []forensic.Event
+
+// ForensicPersistResultMsg signale le résultat d'une insertion SQLite.
+type ForensicPersistResultMsg struct {
+	Error string
+}
 
 // LogLineMsg transporte une ligne de log vers LogsPanel.
 type LogLineMsg string
@@ -82,6 +96,7 @@ type AgentAlertsMsg []agentapi.EnrichedAlert
 type AgentAnalyzeResultMsg struct {
 	Query    string
 	Response *agentapi.AnalysisResponse
+	Error    string
 }
 
 // AgentQueryMsg requête utilisateur vers l'agent.

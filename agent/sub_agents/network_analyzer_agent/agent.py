@@ -52,21 +52,24 @@ class NetworkAnalyzerAgent(BaseSubAgent):
             pname = conn.get("process_name", "")
             remote = conn.get("remote_addr", "")
             state = conn.get("state", "")
-            hostname = conn.get("hostname", "")
 
             if state != "ESTABLISHED":
                 continue
 
             # Reverse shell : shell + connexion sortante
             if pname.lower() in self.SHELL_PROCESSES:
-                insights.append({
-                    "type": "reverse_shell_suspicion",
-                    "severity": "critical",
-                    "pid": conn.get("pid"),
-                    "process": pname,
-                    "detail": f"{pname} (PID {conn.get('pid')}) → {remote} — reverse shell probable",
-                    "remote": remote,
-                })
+                insights.append(
+                    {
+                        "type": "reverse_shell_suspicion",
+                        "severity": "critical",
+                        "pid": conn.get("pid"),
+                        "process": pname,
+                        "detail": (
+                            f"{pname} (PID {conn.get('pid')}) → {remote} — reverse shell probable"
+                        ),
+                        "remote": remote,
+                    }
+                )
 
             # Ports suspects
             if ":" in remote:
@@ -76,15 +79,19 @@ class NetworkAnalyzerAgent(BaseSubAgent):
                 except ValueError:
                     port = 0
                 if port in self.SUSPICIOUS_PORTS:
-                    insights.append({
-                        "type": "suspicious_port",
-                        "severity": "high",
-                        "pid": conn.get("pid"),
-                        "process": pname,
-                        "detail": f"{pname} → {remote} — port {port} ({self.SUSPICIOUS_PORTS[port]})",
-                        "remote": remote,
-                        "port": port,
-                    })
+                    insights.append(
+                        {
+                            "type": "suspicious_port",
+                            "severity": "high",
+                            "pid": conn.get("pid"),
+                            "process": pname,
+                            "detail": (
+                                f"{pname} → {remote} — port {port} ({self.SUSPICIOUS_PORTS[port]})"
+                            ),
+                            "remote": remote,
+                            "port": port,
+                        }
+                    )
 
         return insights
 
