@@ -18,7 +18,7 @@ func TestExportHTML(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -42,10 +42,12 @@ func TestExportHTML(t *testing.T) {
 		t.Fatalf("Create file: %v", err)
 	}
 	if err := store.ExportHTML(ctx, f, QueryOptions{Limit: 10}); err != nil {
-		f.Close()
+		_ = f.Close()
 		t.Fatalf("Export HTML failed: %v", err)
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close export file: %v", err)
+	}
 
 	// Vérifier le fichier
 	data, err := os.ReadFile(htmlPath)
@@ -104,7 +106,7 @@ func TestExportHTMLTreatsEventsAsUntrustedText(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 	malicious := `</script><img src=x onerror=alert(1)>`
 	if err := store.Insert(context.Background(), Event{
 		Timestamp: time.Now(), Type: malicious, Source: malicious,
@@ -135,7 +137,7 @@ func TestExportHTMLScriptBreakout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	payloads := []string{
 		`</script><script>alert(1)</script>`,
@@ -185,7 +187,7 @@ func TestExportHTMLWithFilters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	base := time.Date(2024, 6, 15, 12, 0, 0, 0, time.UTC)
@@ -232,7 +234,7 @@ func TestExportSTIX(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -338,7 +340,7 @@ func TestExportSTIXMultipleEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -405,7 +407,7 @@ func TestExportSTIXToFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -422,10 +424,12 @@ func TestExportSTIXToFile(t *testing.T) {
 		t.Fatalf("Create file: %v", err)
 	}
 	if err := store.Export(ctx, f, "stix", QueryOptions{Limit: 10}); err != nil {
-		f.Close()
+		_ = f.Close()
 		t.Fatalf("Export to file failed: %v", err)
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close export file: %v", err)
+	}
 
 	// Vérifier le fichier
 	data, err := os.ReadFile(stixPath)
@@ -450,7 +454,7 @@ func TestExportHTMLToFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -472,10 +476,12 @@ func TestExportHTMLToFile(t *testing.T) {
 		t.Fatalf("Create file: %v", err)
 	}
 	if err := store.ExportHTML(ctx, f, QueryOptions{Limit: 10}); err != nil {
-		f.Close()
+		_ = f.Close()
 		t.Fatalf("Export HTML to file failed: %v", err)
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close export file: %v", err)
+	}
 
 	// Vérifier le fichier
 	data, err := os.ReadFile(htmlPath)
@@ -502,7 +508,7 @@ func TestSTIXBundleValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()

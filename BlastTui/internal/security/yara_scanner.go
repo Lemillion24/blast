@@ -206,7 +206,7 @@ func (s *YaraScanner) runYara(rules []string, target string, recursive bool) ([]
 		if err != nil {
 			return nil, fmt.Errorf("open stable scan target: %w", err)
 		}
-		defer targetFile.Close()
+		defer func() { _ = targetFile.Close() }()
 		info, err := targetFile.Stat()
 		if err != nil || !info.Mode().IsRegular() || info.Size() > maxYaraTargetBytes {
 			return nil, fmt.Errorf("scan target changed during validation: %s", target)

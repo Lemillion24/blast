@@ -19,7 +19,7 @@ func controlProcess(pid int32, suspend bool) error {
 	if err != nil {
 		return fmt.Errorf("refuse unsafe process control without pidfd for PID %d: %w", pid, err)
 	}
-	defer unix.Close(pidfd)
+	defer func() { _ = unix.Close(pidfd) }()
 
 	p, err := process.NewProcess(pid)
 	if err != nil {
