@@ -144,12 +144,12 @@ func WatchConfig(path string, onChange func(*Config)) (func() error, error) {
 	// Watcher le répertoire (pas le fichier directement pour gérer rename)
 	dir := filepath.Dir(absPath)
 	if err := watcher.Add(dir); err != nil {
-		watcher.Close()
+		_ = watcher.Close()
 		return nil, fmt.Errorf("watch dir: %w", err)
 	}
 	cfg, err := LoadConfig(absPath)
 	if err != nil {
-		watcher.Close()
+		_ = watcher.Close()
 		return nil, fmt.Errorf("config initiale: %w", err)
 	}
 	onChange(cfg)

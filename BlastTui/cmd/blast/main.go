@@ -381,7 +381,9 @@ var startCmd = &cobra.Command{
 			}
 			// PID file exists but process dead - stale PID file
 			fmt.Println("Stale PID file found, removing...")
-			os.Remove(pidFile)
+			if err := os.Remove(pidFile); err != nil && !os.IsNotExist(err) {
+				fmt.Fprintf(os.Stderr, "Warning: could not remove stale PID file: %v\n", err)
+			}
 		}
 
 		// Start daemon as a background process using exec
@@ -570,7 +572,7 @@ var statusCmd = &cobra.Command{
 		client := &http.Client{}
 		resp, err := client.Do(req)
 		if err == nil {
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 			var health struct {
 				Uptime string `json:"uptime"`
 			}

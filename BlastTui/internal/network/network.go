@@ -85,7 +85,7 @@ func parseProcNet(path, protocol string) ([]Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var conns []Connection
 	scanner := bufio.NewScanner(f)
@@ -212,7 +212,7 @@ func buildInodePIDMap() (map[string]int, map[string]string) {
 	if err != nil {
 		return inodePID, inodeName
 	}
-	defer procDir.Close()
+	defer func() { _ = procDir.Close() }()
 
 	entries, _ := procDir.Readdir(-1)
 	for _, entry := range entries {

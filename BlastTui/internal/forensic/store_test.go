@@ -22,7 +22,7 @@ func TestNewEventStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore failed: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	if store.db == nil {
 		t.Fatal("EventStore.db is nil")
@@ -43,7 +43,7 @@ func TestInsert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -94,7 +94,7 @@ func TestInsertAutoTimestamp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	e := Event{
@@ -136,7 +136,7 @@ func TestQueryFilters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	baseTime := time.Date(2024, 1, 15, 12, 0, 0, 0, time.UTC)
@@ -236,7 +236,7 @@ func TestExportJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -277,7 +277,7 @@ func TestExportCSV(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -328,7 +328,7 @@ func TestExportSTIX_v2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -376,7 +376,7 @@ func TestExportInvalidFormat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	var buf strings.Builder
@@ -396,7 +396,7 @@ func TestConcurrentInsert(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	numGoroutines := 10
@@ -466,7 +466,7 @@ func TestQueryEmptyDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	events, err := store.Query(ctx, QueryOptions{Limit: 10})
@@ -485,7 +485,7 @@ func TestWALMode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	var journalMode string
 	err = store.db.QueryRow("PRAGMA journal_mode").Scan(&journalMode)
@@ -504,7 +504,7 @@ func TestInsertWithContextCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Annuler immédiatement
@@ -534,7 +534,7 @@ func TestExportToFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -556,10 +556,12 @@ func TestExportToFile(t *testing.T) {
 		t.Fatalf("Create file: %v", err)
 	}
 	if err := store.Export(ctx, f, "json", QueryOptions{Limit: 10}); err != nil {
-		f.Close()
+		_ = f.Close()
 		t.Fatalf("Export to file failed: %v", err)
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close export file: %v", err)
+	}
 
 	// Vérifier le fichier
 	data, err := os.ReadFile(jsonPath)
@@ -581,10 +583,12 @@ func TestExportToFile(t *testing.T) {
 		t.Fatalf("Create CSV file: %v", err)
 	}
 	if err := store.Export(ctx, f, "csv", QueryOptions{Limit: 10}); err != nil {
-		f.Close()
+		_ = f.Close()
 		t.Fatalf("Export CSV to file failed: %v", err)
 	}
-	f.Close()
+	if err := f.Close(); err != nil {
+		t.Fatalf("Close export file: %v", err)
+	}
 
 	data, err = os.ReadFile(csvPath)
 	if err != nil {
@@ -602,7 +606,7 @@ func TestMultipleTypes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	types := []string{"ALERT", "SCAN", "NET", "INFO"}
@@ -642,7 +646,7 @@ func TestQueryOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	base := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
@@ -682,7 +686,7 @@ func TestEventSeverityValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	severities := []string{"critical", "high", "medium", "low", "info"}
@@ -719,7 +723,7 @@ func TestEventTypeValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	types := []string{"ALERT", "SCAN", "NET", "INFO"}
@@ -756,7 +760,7 @@ func TestEventSourceValues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	sources := []string{"monitor", "network", "security", "agent"}
@@ -793,7 +797,7 @@ func TestLargeDetail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	largeDetail := strings.Repeat("x", 100000) // 100KB
@@ -828,7 +832,7 @@ func TestComplexQueryFilter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore: %v", err)
 	}
-	defer store.Close()
+	defer func() { _ = store.Close() }()
 
 	ctx := context.Background()
 	base := time.Date(2024, 6, 15, 12, 0, 0, 0, time.UTC)
@@ -903,7 +907,7 @@ func TestStoreIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewEventStore 2: %v", err)
 	}
-	defer store2.Close()
+	defer func() { _ = store2.Close() }()
 
 	res, err := store2.Query(ctx, QueryOptions{Limit: 10})
 	if err != nil {

@@ -88,9 +88,12 @@ func (r *Recorder) ExportCSV(events []Event) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-
-	return filename, gocsv.MarshalFile(&events, f)
+	if err := gocsv.MarshalFile(&events, f); err != nil {
+		_ = f.Close()
+		return filename, err
+	}
+	// Une erreur de fermeture peut signaler un export incomplet.
+	return filename, f.Close()
 }
 
 // ExportJSONCmd est la commande Bubbletea pour l'export JSON (non-bloquant).
@@ -156,8 +159,11 @@ func (r *Recorder) ExportSTIX(events []Event) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create temp store: %w", err)
 	}
-	defer store.Close()
-	defer os.Remove(tmpDB)
+	// Fermer avant de supprimer : SQLite efface alors ses fichiers -wal et -shm.
+	defer func() {
+		_ = store.Close()
+		_ = os.Remove(tmpDB)
+	}()
 
 	for _, e := range events {
 		if err := store.Insert(ctx, e); err != nil {
@@ -169,10 +175,13 @@ func (r *Recorder) ExportSTIX(events []Event) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create stix file: %w", err)
 	}
-	defer f.Close()
 
 	if err := store.Export(ctx, f, "stix", QueryOptions{Limit: len(events)}); err != nil {
+		_ = f.Close()
 		return "", fmt.Errorf("export stix: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("close stix file: %w", err)
 	}
 
 	return filename, nil
@@ -195,8 +204,11 @@ func (r *Recorder) ExportHTML(events []Event) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create temp store: %w", err)
 	}
-	defer store.Close()
-	defer os.Remove(tmpDB)
+	// Fermer avant de supprimer : SQLite efface alors ses fichiers -wal et -shm.
+	defer func() {
+		_ = store.Close()
+		_ = os.Remove(tmpDB)
+	}()
 
 	// Insérer les événements dans le store temporaire
 	for _, e := range events {
@@ -210,10 +222,13 @@ func (r *Recorder) ExportHTML(events []Event) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create html file: %w", err)
 	}
-	defer f.Close()
 
 	if err := store.ExportHTML(ctx, f, QueryOptions{Limit: len(events)}); err != nil {
+		_ = f.Close()
 		return "", fmt.Errorf("export html: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return "", fmt.Errorf("close html file: %w", err)
 	}
 
 	return filename, nil

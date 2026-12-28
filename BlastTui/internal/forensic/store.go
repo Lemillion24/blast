@@ -42,11 +42,11 @@ func NewEventStore(path string) (*EventStore, error) {
 
 	// Activer le mode WAL explicitement
 	if _, err := db.Exec("PRAGMA journal_mode=WAL"); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("enable WAL mode: %w", err)
 	}
 	if _, err := db.Exec("PRAGMA busy_timeout=5000"); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("configure sqlite busy timeout: %w", err)
 	}
 
@@ -56,12 +56,12 @@ func NewEventStore(path string) (*EventStore, error) {
 
 	store := &EventStore{db: db}
 	if err := store.initSchema(); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
 	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
 		if err := os.Chmod(path, 0o600); err != nil {
-			db.Close()
+			_ = db.Close()
 			return nil, fmt.Errorf("secure sqlite permissions: %w", err)
 		}
 	}
@@ -117,7 +117,7 @@ func (s *EventStore) hasPIDColumn() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("inspect events schema: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var cid, notNull, primaryKey int
 		var name, columnType string
@@ -206,7 +206,7 @@ func (s *EventStore) Query(ctx context.Context, opts QueryOptions) ([]Event, err
 	if err != nil {
 		return nil, fmt.Errorf("query events: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 
 	var events []Event
 	for rows.Next() {

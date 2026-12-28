@@ -177,7 +177,7 @@ func (c *Client) HealthContext(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("agent health: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return &HTTPStatusError{Operation: "agent health", StatusCode: resp.StatusCode}
 	}
@@ -294,7 +294,7 @@ func (c *Client) GetAlerts(limit int) ([]EnrichedAlert, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get alerts: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, &HTTPStatusError{Operation: "get alerts", StatusCode: resp.StatusCode}
 	}
@@ -347,7 +347,7 @@ func (c *Client) AnalyzeContext(ctx context.Context, instruction string, data ma
 	if err != nil {
 		return nil, fmt.Errorf("post analyze: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return nil, &HTTPStatusError{Operation: "post analyze", StatusCode: resp.StatusCode}
 	}
@@ -379,7 +379,7 @@ func (c *Client) postContext(ctx context.Context, path string, body any) error {
 	if err != nil {
 		return fmt.Errorf("post %s: %w", path, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return &HTTPStatusError{Operation: "post " + path, StatusCode: resp.StatusCode}
 	}
